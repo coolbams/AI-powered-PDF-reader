@@ -1,50 +1,98 @@
+"""
+parser.py
+Parses PDFs using LlamaParse via the unified `llama_cloud` SDK (`expand=["markdown"]`),
+returning per-page JSON metadata and LangChain-compatible chunk dicts in memory.
+"""
+
+import logging
+import os
 from pathlib import Path
-import pymupdf4llm
-import json
+
+from dotenv import load_dotenv
+from llama_cloud import LlamaCloud
 
 from .chunker import chunk_pages
-from .embeddings import embed
+from .exceptions import ConfigurationError
+
+load_dotenv()
+
+logger = logging.getLogger(__name__)
+
+DEFAULT_LLAMA_PARSE_TIER = "cost_effective"
+DEFAULT_LLAMA_PARSE_VERSION = "latest"
+
+_llama_client = None
 
 
-BASE_DIR = Path(__file__).resolve().parent.parent
+def get_llama_client() -> LlamaCloud:
+    """Returns the lazily-initialized LlamaCloud singleton using LLAMA_CLOUD_API_KEY."""
+    global _llama_client
+    if _llama_client is None:
+        api_key = os.getenv("LLAMA_CLOUD_API_KEY")
+        if not api_key or "your-llama-cloud" in api_key:
+            raise ConfigurationError(
+                "LLAMA_CLOUD_API_KEY is not configured. Please set it in your .env file."
+            )
+        _llama_client = LlamaCloud(api_key=api_key)
+    return _llama_client
 
-def parse_pdf(file_path: str | Path) -> dict[str, Path]:
-    """Converts a PDF to Markdown, extracts per-page metadata, chunks the text,
-    embeds the chunks, and saves all outputs to the Extracts folder."""
-    
-    file_path = Path(file_path)
-    extracts_dir = BASE_DIR / "Media" / "Extracts"
-    extracts_dir.mkdir(parents=True, exist_ok=True)
-        
-    pages = pymupdf4llm.to_markdown(str(file_path), page_chunks=True)
 
-    chunks_results = chunk_pages(pages, file_path.stem)
-    
-    markdown_path = extracts_dir / f"{file_path.stem}.md"
-    markdown_path.write_text("\n\n".join(p["text"] for p in pages), encoding="utf-8")
+def parse_pdf(pdf_path: Path, filename: str) -> tuple[list[dict], list[dict], int]:
+    """
+    Uploads `pdf_path` to LlamaCloud, parses per-page Markdown with LlamaParse,
+    deletes the remote file in `finally`, chunks each page in memory, and returns
+    `(pages_metadata, chunks_data, page_count)`.
+    """
+    stem = Path(filename).stem
+    tier = os.getenv("LLAMA_PARSE_TIER") or DEFAULT_LLAMA_PARSE_TIER
+    version = os.getenv("LLAMA_PARSE_VERSION") or DEFAULT_LLAMA_PARSE_VERSION
 
-    metadata_path = extracts_dir / f"{file_path.stem}.json"
-    metadata_path.write_text(
-        json.dumps(
-            [{"page_number": p["metadata"]["page_number"], "text": p["text"]} for p in pages],
-            indent=2,
-            ensure_ascii=False,
-        ),
-        encoding="utf-8",
-    )
+    client = get_llama_client()
+    logger.info("[Parser] Uploading '%s' to LlamaCloud (tier=%s, version=%s)...", filename, tier, version)
+    file_obj = client.files.create(file=pdf_path, purpose="parse")
 
-    chunks_path = extracts_dir / f"{file_path.stem}_chunks.json"
-    data = [
+    try:
+        result = client.parsing.parse(
+            file_id=file_obj.id,
+            tier=tier,
+            version=version,
+            expand=["markdown"],
+        )
+    finally:
+        try:
+            client.files.delete(file_obj.id)
+        except Exception as cleanup_err:
+            logger.warning("[Parser] Failed to delete LlamaCloud file '%s': %s", file_obj.id, cleanup_err)
+
+    raw_pages = result.markdown.pages if (result.markdown and result.markdown.pages) else []
+
+    pages_metadata = []
+    chunker_pages = []
+    for page in raw_pages:
+        if not getattr(page, "success", True):
+            logger.warning(
+                "[Parser] Skipping failed page %s in '%s': %s",
+                getattr(page, "page_number", "?"),
+                filename,
+                getattr(page, "error", "unknown error"),
+            )
+            continue
+
+        page_num = page.page_number
+        markdown_text = page.markdown or ""
+        pages_metadata.append({"page_number": page_num, "text": markdown_text})
+        chunker_pages.append({"metadata": {"page_number": page_num}, "text": markdown_text})
+
+    if not pages_metadata:
+        raise RuntimeError(f"LlamaParse returned no parseable pages for '{filename}'.")
+
+    page_count = len(pages_metadata)
+    logger.info("[Parser] Parsed %d pages from '%s' via LlamaParse", page_count, filename)
+
+    chunks_results = chunk_pages(chunker_pages, stem)
+    chunks_data = [
         {"text": c.page_content, "metadata": c.metadata}
         for c in chunks_results
     ]
 
-    chunks_path.write_text(
-        json.dumps(data, indent=2, ensure_ascii=False),
-        encoding="utf-8",
-    )
-
-    embed(data, file_path.stem)
-
-    return {"markdown": markdown_path, "metadata": metadata_path, "chunks": chunks_path}
-
+    return pages_metadata, chunks_data, page_count

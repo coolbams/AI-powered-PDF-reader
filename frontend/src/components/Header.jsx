@@ -1,15 +1,35 @@
+import { BookOpen, Settings } from "lucide-react"
 
-const logoImg = "https://images.unsplash.com/photo-1588768987479-bcebeefb8a5c?q=80&w=687&auto=format&fit=crop&ixlib=rb-4.1.0&ixid=M3wxMjA3fDB8MHxwaG90by1wYWdlfHx8fGVufDB8fHx8fA%3D%3D"
+export default function Header({ activeDoc, onOpenSettings }) {
+    const title = activeDoc || "Bud PDF Reader"
 
-export default function Header(){
-    return(
+    return (
+        <div className="h-16 my-2 flex items-center justify-between">
+            <div className="flex items-center min-w-0">
+                <div
+                    className="w-11 h-11 mr-4 shrink-0 rounded-full bg-[#1F1F1F] border border-zinc-800 flex items-center justify-center text-amber-100"
+                    id="logo-avatar"
+                    aria-hidden="true"
+                >
+                    <BookOpen className="h-5 w-5" />
+                </div>
 
-            <div className="h-16 my-2  items-center  flex">
-
-                <img src="" alt="Logo" className="w-12 h-12 mr-5 rounded-full object-cover bg-amber-50 object-top" id="Logo Avatar" />
-
-                <h1 className="text-amber-50 text-xl max-w-xl truncate mx-2"> Mastering Tmux: Setup, Configuration, and Workflow Optimization </h1>
+                <h1 className="text-amber-50 text-xl max-w-xl truncate mx-2" title={title}>
+                    {title}
+                </h1>
             </div>
-        
+
+            {onOpenSettings && (
+                <button
+                    type="button"
+                    onClick={onOpenSettings}
+                    aria-label="Settings"
+                    title="Settings"
+                    className="h-10 w-10 shrink-0 flex items-center justify-center rounded-xl bg-[#1F1F1F] text-gray-300 hover:bg-[#2A2A2A] hover:text-white transition-colors cursor-pointer"
+                >
+                    <Settings className="h-5 w-5" aria-hidden="true" />
+                </button>
+            )}
+        </div>
     )
 }

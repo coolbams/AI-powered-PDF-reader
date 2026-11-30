@@ -1,13 +1,17 @@
+import threading
 from sentence_transformers import CrossEncoder
 
 _model = None
+_model_lock = threading.Lock()
 
 
 def get_reranker_model() -> CrossEncoder:
     """Returns the cached CrossEncoder model, loading it on first call."""
     global _model
     if _model is None:
-        _model = CrossEncoder("cross-encoder/ms-marco-MiniLM-L-6-v2")
+        with _model_lock:
+            if _model is None:
+                _model = CrossEncoder("cross-encoder/ms-marco-MiniLM-L-6-v2")
     return _model
 
 
@@ -24,6 +28,5 @@ def rerank(query: str, chunks: list[dict], top_k: int = 5) -> list[dict]:
     for chunk, score in zip(chunks, scores):
         chunk["rerank_score"] = float(score)
 
-    rerenked = sorted(chunks, key=lambda c: c["rerank_score"], reverse=True)
-    return rerenked[:top_k]
-
+    reranked = sorted(chunks, key=lambda c: c["rerank_score"], reverse=True)
+    return reranked[:top_k]

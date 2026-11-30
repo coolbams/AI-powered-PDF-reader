@@ -1,41 +1,55 @@
 import unittest
-from pathlib import Path
+from unittest.mock import patch
 from fastapi import HTTPException
-from fastapi.responses import FileResponse
+from fastapi.responses import RedirectResponse
 
-from core.doc_selector import set_document, UPLOAD_DIR
-from core.get_uploaded_files import get_file_list
+from core.doc_selector import set_document
 
 
 class TestDocSelector(unittest.TestCase):
     def setUp(self):
-        """Create a temporary test PDF file in UPLOAD_DIR."""
         self.test_pdf_name = "__ci_test_dummy_doc__"
-        self.test_pdf_path = UPLOAD_DIR / f"{self.test_pdf_name}.pdf"
-        self.test_pdf_path.write_bytes(b"%PDF-1.4 dummy content")
+        self.mock_url = "https://signed.example/pdf-reader/pdfs/sample.pdf?token=abc"
 
-    def tearDown(self):
-        """Clean up the temporary test PDF."""
-        if self.test_pdf_path.exists():
-            self.test_pdf_path.unlink()
-
-    def test_valid_file_without_extension(self):
-        """Requesting filename without .pdf returns FileResponse."""
+    @patch("core.doc_selector.create_signed_url")
+    def test_valid_file_without_extension(self, mock_sign):
+        """Requesting filename without .pdf returns 307 RedirectResponse to signed URL."""
+        mock_sign.return_value = self.mock_url
         response = set_document(self.test_pdf_name)
-        self.assertIsInstance(response, FileResponse)
-        self.assertEqual(Path(response.path), self.test_pdf_path)
+        self.assertIsInstance(response, RedirectResponse)
+        self.assertEqual(response.status_code, 307)
+        self.assertEqual(response.headers["location"], self.mock_url)
+        mock_sign.assert_called_once_with(f"pdfs/{self.test_pdf_name}.pdf")
 
-    def test_valid_file_with_extension(self):
-        """Requesting filename with .pdf returns FileResponse."""
+    @patch("core.doc_selector.create_signed_url")
+    def test_valid_file_with_extension(self, mock_sign):
+        """Requesting filename with .pdf returns 307 RedirectResponse to signed URL."""
+        mock_sign.return_value = self.mock_url
         response = set_document(f"{self.test_pdf_name}.pdf")
-        self.assertIsInstance(response, FileResponse)
-        self.assertEqual(Path(response.path), self.test_pdf_path)
+        self.assertIsInstance(response, RedirectResponse)
+        self.assertEqual(response.status_code, 307)
+        self.assertEqual(response.headers["location"], self.mock_url)
+        mock_sign.assert_called_once_with(f"pdfs/{self.test_pdf_name}.pdf")
 
-    def test_file_not_found(self):
+    @patch("core.doc_selector.get_document_record", return_value=None)
+    @patch("core.doc_selector.create_signed_url", return_value=None)
+    def test_file_not_found(self, mock_sign, mock_get_record):
         """Requesting a nonexistent file raises 404."""
         with self.assertRaises(HTTPException) as ctx:
             set_document("nonexistent_file_xyz_123")
         self.assertEqual(ctx.exception.status_code, 404)
+
+    @patch("core.doc_selector.get_document_record", return_value={"file_path": "pdfs/REPORT.PDF"})
+    @patch("core.doc_selector.create_signed_url")
+    def test_fallback_to_document_record_file_path(self, mock_sign, mock_get_record):
+        """Falls back to stored file_path (e.g. uppercase .PDF) when lowercase lookup misses."""
+        mock_sign.side_effect = [None, self.mock_url]
+        response = set_document("REPORT")
+        self.assertIsInstance(response, RedirectResponse)
+        self.assertEqual(response.status_code, 307)
+        self.assertEqual(response.headers["location"], self.mock_url)
+        self.assertEqual(mock_sign.call_args_list[0][0][0], "pdfs/REPORT.pdf")
+        self.assertEqual(mock_sign.call_args_list[1][0][0], "pdfs/REPORT.PDF")
 
     def test_path_traversal_dot_dot_blocked(self):
         """Directory traversal using .. is rejected with 400."""
@@ -48,11 +62,6 @@ class TestDocSelector(unittest.TestCase):
         with self.assertRaises(HTTPException) as ctx:
             set_document("/etc/passwd")
         self.assertEqual(ctx.exception.status_code, 400)
-
-    def test_get_file_list_includes_test_doc(self):
-        """get_file_list returns document stems including the test file."""
-        files = get_file_list()
-        self.assertIn(self.test_pdf_name, files)
 
 
 if __name__ == "__main__":

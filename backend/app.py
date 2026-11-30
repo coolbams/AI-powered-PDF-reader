@@ -1,120 +1,148 @@
-import os
-from fastapi import FastAPI, UploadFile, File, HTTPException
-from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse, PlainTextResponse
-from pydantic import BaseModel
-from pathlib import Path
-
 import asyncio
+import json
+import logging
+import os
+from pathlib import Path
+from typing import Literal
+
+from dotenv import load_dotenv
+from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, field_validator
+from applog import setup_logging
+from applog.middleware import RequestLoggingMiddleware
 
 try:
     from core import orchestrator
-    from core.get_uploaded_files import get_file_list
     from core.doc_selector import set_document
+    from core.supabase_service import (
+        delete_document_record,
+        download_bytes,
+        list_document_filenames,
+    )
 except ImportError:
     from backend.core import orchestrator
-    from backend.core.get_uploaded_files import get_file_list
     from backend.core.doc_selector import set_document
+    from backend.core.supabase_service import (
+        delete_document_record,
+        download_bytes,
+        list_document_filenames,
+    )
 
+load_dotenv()
+setup_logging(level="INFO", log_dir="logs")
+logger = logging.getLogger(__name__)
+
+BASE_DIR = Path(__file__).resolve().parent
+
+
+class HistoryMessage(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str
 
 
 class AskRequest(BaseModel):
     query: str
     doc_name: str | None = None
-    history: list[dict] | None = None
+    history: list[HistoryMessage] | None = None
+
+    @field_validator("query")
+    @classmethod
+    def query_must_not_be_blank(cls, v: str) -> str:
+        if not v or not v.strip():
+            raise ValueError("Query must not be empty.")
+        return v
 
 
-BASE_DIR = Path(__file__).resolve().parent
-
-UPLOAD_DIR = BASE_DIR / "Media" / "Uploads"
-UPLOAD_DIR.mkdir(exist_ok=True)
-
-app = FastAPI(debug=True, title= "Bud's Rag Server")
+debug_mode = os.getenv("DEBUG", "false").strip().lower() in {"1", "true", "yes", "on"}
+app = FastAPI(debug=debug_mode, title="Bud's Rag Server")
 
 origins_env = os.getenv("CORS_ORIGINS", "*")
 allowed_origins = [o.strip() for o in origins_env.split(",") if o.strip()]
 
+app.add_middleware(RequestLoggingMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=allowed_origins,
-    allow_credentials=True,
+    allow_credentials="*" not in allowed_origins,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
+
 @app.get("/")
 def home():
     """Returns a simple health-check string to confirm the server is running."""
-
     return " Bud's Backend is 200 "
-    
+
 
 @app.post("/upload")
 async def upload(file: UploadFile = File(...)):
-    """Saves the uploaded PDF to disk, parses it, and stores its embeddings."""
-    file_path = await orchestrator.save(file, UPLOAD_DIR)
-    return await asyncio.to_thread(orchestrator.process, file_path) # Threadpool Worker via asyncio.to_thread
-
-
-@app.post("/ask")
-async def query(body: AskRequest):
-    """Receives a question, retrieves relevant chunks, and returns an LLM answer."""
-
-    return orchestrator.query(body.query, body.doc_name, body.history)
+    """Streams the uploaded PDF to a temp directory, parses/embeds it, and uploads to Supabase."""
+    pdf_path, filename, file_size = await orchestrator.save(file)
+    return await asyncio.to_thread(orchestrator.process, pdf_path, filename, file_size)
 
 
 @app.post("/ask/stream")
-async def query_stream(body:AskRequest):
+async def query_stream(body: AskRequest):
     """Streams LLM tokens and sources back to the client using Server-Sent Events."""
-
+    history = [msg.model_dump() for msg in body.history] if body.history is not None else None
     return StreamingResponse(
-        orchestrator.stream_query(body.query, body.doc_name, body.history),
+        orchestrator.stream_query(body.query, body.doc_name, history),
         media_type="text/event-stream",
     )
 
 
 @app.get("/list_files")
-async def get_uploaded_files():
-    """Returns a JSON list of all PDF filenames stored on the server."""
-
+def get_uploaded_files():
+    """Returns a JSON list of all PDF filenames from Supabase PostgreSQL."""
     try:
-        file_list = get_file_list()
+        file_list = list_document_filenames()
         return {"files": file_list}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
-    
+
 
 @app.get("/files/{filename}")
-def get_selcted_doc( filename: str ):
-    """Marks the named PDF as the active document and streams it back to the client."""
-
+def get_selected_doc(filename: str):
+    """Fetches and streams the named PDF from Supabase Storage."""
     return set_document(filename)
+
+
+
+@app.delete("/files/{filename}")
+def delete_selected_doc(filename: str):
+    """Deletes a document, its storage assets, and its cascaded pgvector chunks."""
+    if ".." in filename or "/" in filename or "\\" in filename:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid filename: path traversal characters are not permitted.",
+        )
+
+    if not delete_document_record(filename):
+        raise HTTPException(status_code=404, detail=f"File '{filename}' not found.")
+
+    return {"filename": filename, "status": "deleted"}
+
 
 
 @app.get("/markdown/{filename}")
 def get_extracted_markdown(filename: str):
-    """Returns the parsed per-page markdown list for an uploaded document."""
+    """Returns the parsed per-page markdown list from Supabase Storage."""
     if ".." in filename or "/" in filename or "\\" in filename:
         raise HTTPException(status_code=400, detail="Invalid filename: path traversal characters are not permitted.")
+
     safe_name = Path(filename).name
     if safe_name.lower().endswith(".pdf"):
         safe_name = Path(safe_name).stem
-    extracts_dir = (BASE_DIR / "Media" / "Extracts").resolve()
-    json_path = (extracts_dir / f"{safe_name}.json").resolve()
-    md_path = (extracts_dir / f"{safe_name}.md").resolve()
 
-    if not json_path.is_relative_to(extracts_dir):
-        raise HTTPException(status_code=400, detail="Access outside extracts directory is forbidden.")
-
-    import json
-    if json_path.is_file():
-        pages = json.loads(json_path.read_text(encoding="utf-8"))
-        return {"filename": safe_name, "pages": pages}
-
-    if md_path.is_file():
-        return {"filename": safe_name, "pages": [{"page_number": 1, "text": md_path.read_text(encoding="utf-8")}]}
+    raw_json = download_bytes(f"extracts/{safe_name}.json")
+    if raw_json:
+        try:
+            pages = json.loads(raw_json.decode("utf-8"))
+            return {"filename": safe_name, "pages": pages}
+        except Exception:
+            pass
 
     raise HTTPException(status_code=404, detail=f"Markdown extract for '{filename}' not found.")
-
-
-

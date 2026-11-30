@@ -1,12 +1,15 @@
 from dotenv import load_dotenv
 from groq import Groq
-import tiktoken
 import os
+
+from .prompt_builder import SYSTEM_PROMPT
 
 load_dotenv()
 
 MAX_HISTORY_TOKENS = 4000
-enc = tiktoken.get_encoding("o200k_base")
+ALLOWED_HISTORY_ROLES = {"user", "assistant"}
+
+LLM_MODEL_NAME = os.getenv("LLM") or "openai/gpt-oss-20b"
 
 _client = None
 
@@ -20,45 +23,35 @@ def get_client() -> Groq:
 
 
 def _trim_history(history: list[dict]) -> list[dict]:
-    """Keeps the most recent messages that fit within MAX_HISTORY_TOKENS."""
+    """Keeps the most recent valid user/assistant messages that fit within MAX_HISTORY_TOKENS (~4 chars/token)."""
     trimmed = []
     total = 0
     for msg in reversed(history):
-        msg_tokens = len(enc.encode(msg["content"]))
+        if not isinstance(msg, dict):
+            continue
+        role = msg.get("role")
+        content = msg.get("content")
+        if role not in ALLOWED_HISTORY_ROLES or not isinstance(content, str):
+            continue
+        msg_tokens = max(1, len(content) // 4)
         if total + msg_tokens > MAX_HISTORY_TOKENS:
             break
-        trimmed.append(msg)
+        trimmed.append({"role": role, "content": content})
         total += msg_tokens
     return list(reversed(trimmed))
-
-
-def generate_response(prompt: str, history: list[dict] | None = None) -> str:
-    """Sends the prompt (with optional conversation history) to the Groq LLM."""
-
-    messages = []
-    if history:
-        messages.extend(_trim_history(history))
-    messages.append({"role": "user", "content": prompt})
-
-    response = get_client().chat.completions.create(
-        model="openai/gpt-oss-20b",
-        messages=messages,
-        max_tokens=4000,
-        temperature=0.3,
-    )
-    return response.choices[0].message.content
 
 
 def stream_response(prompt: str, history: list[dict] | None = None):
     """Streams tokens from Groq LLM one-by-one as they are generated."""
 
-    messages = []
+    messages = [{"role": "system", "content": SYSTEM_PROMPT}]
     if history:
         messages.extend(_trim_history(history))
     messages.append({"role": "user", "content": prompt})
 
+    model_name = os.getenv("LLM") or LLM_MODEL_NAME or "openai/gpt-oss-20b"
     stream = get_client().chat.completions.create(
-        model="openai/gpt-oss-20b",
+        model=model_name,
         messages=messages,
         max_tokens=4000,
         temperature=0.3,
@@ -66,6 +59,10 @@ def stream_response(prompt: str, history: list[dict] | None = None):
     )
 
     for chunk in stream:
-        token = chunk.choices[0].delta.content or ""
+        choices = getattr(chunk, "choices", None)
+        if not choices:
+            continue
+        delta = getattr(choices[0], "delta", None)
+        token = (getattr(delta, "content", None) or "") if delta is not None else ""
         if token:
             yield token
