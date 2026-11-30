@@ -1,9 +1,17 @@
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 from langchain_core.documents import Document
+from dotenv import load_dotenv
+import os
+
+load_dotenv()  # Load environment variables from .env file
+
+CHUNK_SIZE = int(os.getenv("CHUNK_SIZE", 1200)) 
+CHUNK_OVERLAP = int(os.getenv("CHUNK_OVERLAP", 200))
 
 
-chunk_size = 2000
-chunk_overlap = 400
+
+chunk_size = CHUNK_SIZE
+chunk_overlap = CHUNK_OVERLAP
 
 
 def chunk_pages(pages: list[dict], doc_name: str) -> list[Document]:

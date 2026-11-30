@@ -1,109 +1,181 @@
-import json
-from pathlib import Path
-import logging
-from fastapi import HTTPException, UploadFile
-from groq import APIConnectionError, AuthenticationError, RateLimitError
+"""
+orchestrator.py
+Coordinates the upload & ingestion pipeline using an ephemeral temporary directory:
+  1. Stream incoming PDF to a temporary directory in bounded chunks (30 MB max).
+  2. Parse pages, embed chunks, and upload only the PDF and per-page JSON extract to Supabase.
+  3. Always remove the temporary directory in `finally`.
+"""
 
+import json
+import logging
+import shutil
+import tempfile
+from pathlib import Path
+
+from fastapi import HTTPException, UploadFile
+
+from .embeddings import embed
+from .exceptions import ConfigurationError, DocumentNotFoundError, EmptyCollectionError
+from .generate import stream_response
 from .parser import parse_pdf
-from .retrieval import Retrieval
-from .exceptions import EmptyCollectionError, DocumentNotFoundError
 from .prompt_builder import build_prompt
-from .generate import generate_response, stream_response
 from .reranker import rerank
+from .retrieval import Retrieval
+from .supabase_service import (
+    delete_document_record,
+    delete_storage_files,
+    record_document,
+    upload_bytes,
+)
 
 logger = logging.getLogger(__name__)
-retrieval = Retrieval()
+_retrieval = None
 
-def validate(file: UploadFile):
-    """Raises a 400 HTTP error if the uploaded file is not a PDF."""
 
+def get_retrieval() -> Retrieval:
+    """Returns the lazily-initialized Retrieval singleton."""
+    global _retrieval
+    if _retrieval is None:
+        _retrieval = Retrieval()
+    return _retrieval
+
+
+MAX_UPLOAD_SIZE = 30 * 1024 * 1024   # 30 MB
+UPLOAD_READ_SIZE = 1 * 1024 * 1024   # 1 MB per read chunk
+PDF_MAGIC_BYTES = b"%PDF-"
+
+
+def validate(file: UploadFile, header: bytes | None = None) -> None:
+    """Raises 400 if the filename is not a .pdf or its header lacks the %PDF- magic bytes."""
     if not file.filename or not file.filename.lower().endswith(".pdf"):
         raise HTTPException(status_code=400, detail="Only PDF files are accepted")
-
-async def save(file: UploadFile, upload_dir: Path) -> Path:
-    """Validates, reads, and writes the uploaded file to disk; returns its saved path."""
-
-    validate(file)
-    content = await file.read()
-    if len(content) == 0:
-        raise HTTPException(status_code=400, detail="File is empty")
-    if len(content) > 20 * 1024 * 1024:
-        raise HTTPException(status_code=413, detail="File too large (max 20MB)")
-
-    safe_name = Path(file.filename).name
-    file_path = upload_dir / safe_name
-    file_path.write_bytes(content)
-
-    return file_path
-
-def process(file_path: Path) -> dict:
-    """Parses the PDF at file_path and triggers embedding; returns the output file paths."""
-
-    return parse_pdf(file_path)
-
-def query(request: str, doc_name: str | None = None, history: list[dict] | None = None) -> dict:
-    """Searches for relevant chunks and generates an LLM answer for the given question."""
-
-    try:
-        candidates = retrieval.search(request, doc_name=doc_name)
-        chunks = rerank(request, candidates, top_k=3)
-    except EmptyCollectionError:
+    if header is not None and not header.startswith(PDF_MAGIC_BYTES):
         raise HTTPException(
-            status_code=404,
-            detail="No documents have been uploaded yet. Please upload a PDF first."
+            status_code=400,
+            detail="Invalid PDF file: file content does not start with %PDF- signature",
         )
-    except DocumentNotFoundError as e:
-        raise HTTPException(status_code=404, detail=str(e))
-    except Exception as e:
-        logger.exception("Retrieval failed: %s", e)
-        raise HTTPException(status_code=500, detail="Failed to search documents. Are any PDFs embedded?")
 
-    if not chunks:
-        raise HTTPException(status_code=404, detail="No relevant content found in the documents.")
 
-    prompt = build_prompt(request, chunks)
+async def save(file: UploadFile) -> tuple[Path, str, int]:
+    """
+    Validates extension and PDF magic bytes, then streams the PDF in bounded
+    chunks into a temporary directory. Returns `(pdf_path, safe_name, size)`.
+    """
+    validate(file)
+
+    header_buf = bytearray()
+    size = 0
+    while len(header_buf) < len(PDF_MAGIC_BYTES):
+        chunk = await file.read(min(UPLOAD_READ_SIZE, MAX_UPLOAD_SIZE - size + 1))
+        if not chunk:
+            break
+        size += len(chunk)
+        if size > MAX_UPLOAD_SIZE:
+            raise HTTPException(status_code=413, detail="File too large (max 30MB)")
+        header_buf.extend(chunk)
+
+    if size == 0:
+        raise HTTPException(status_code=400, detail="File is empty")
+
+    validate(file, header=bytes(header_buf[:len(PDF_MAGIC_BYTES)]))
+
+    raw_name = Path(file.filename).name
+    safe_name = f"{raw_name[:-4]}.pdf" if raw_name.lower().endswith(".pdf") else f"{raw_name}.pdf"
+    tmp_dir = Path(tempfile.mkdtemp(prefix="bud_upload_"))
+    pdf_path = tmp_dir / safe_name
 
     try:
-        response = generate_response(prompt, history=history)
-    except AuthenticationError:
-        raise HTTPException(status_code=401, detail="Invalid GROQ_API_KEY. Check your .env file.")
-    except RateLimitError:
-        raise HTTPException(status_code=429, detail="Rate limited by Groq. Try again later.")
-    except APIConnectionError:
-        raise HTTPException(status_code=502, detail="Could not connect to Groq API. Check your network.")
+        with open(pdf_path, "wb") as out:
+            out.write(header_buf)
+            while chunk := await file.read(min(UPLOAD_READ_SIZE, MAX_UPLOAD_SIZE - size + 1)):
+                size += len(chunk)
+                if size > MAX_UPLOAD_SIZE:
+                    raise HTTPException(status_code=413, detail="File too large (max 30MB)")
+                out.write(chunk)
+
+        logger.info("[Orchestrator] Streamed '%s' (%d bytes) to temp file.", safe_name, size)
+        return pdf_path, safe_name, size
     except Exception:
-        raise HTTPException(status_code=502, detail="LLM service unavailable. Try again later.")
-
-    sources = [
-        {
-            # "text": c["text"][:200] + "..." if len(c["text"]) > 200 else c["text"],
-            "page": c["metadata"]["page_number"],
-            # "doc_name": c["metadata"].get("doc_name"),
-        }
-        for c in chunks
-    ]
-
-    return {"query": request, "results": response, "sources": sources}
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+        raise
 
 
-
-
-def stream_query( request: str, doc_name: str | None = None, history: list[dict] | None = None):
-    """Performs retrieval and yields SSE events: sources, token chunks, and done."""
-
+def process(pdf_path: Path, filename: str, file_size: int) -> dict:
+    """
+    Parses the PDF, uploads the PDF + per-page JSON extract to Supabase Storage,
+    records metadata in PostgreSQL, embeds chunks into Supabase pgvector, and
+    always removes the temporary directory.
+    """
+    tmp_dir = pdf_path.parent
     try:
-        candidates = retrieval.search(request, doc_name=doc_name)
-        chunks = rerank(request, candidates, top_k=3)
+        try:
+            pages_metadata, chunks_data, page_count = parse_pdf(pdf_path, filename)
+        except ConfigurationError as e:
+            logger.error("[Orchestrator] Parser configuration error for '%s': %s", filename, e)
+            raise HTTPException(status_code=500, detail=str(e))
+        except Exception as e:
+            logger.exception("[Orchestrator] LlamaParse failed for '%s': %s", filename, e)
+            raise HTTPException(status_code=502, detail=f"Failed to parse PDF via LlamaParse: {e}")
+
+        uploaded_paths: list[str] = []
+        recorded = False
+        try:
+            stem = Path(filename).stem
+            pdf_storage_path = f"pdfs/{filename}"
+            extract_storage_path = f"extracts/{stem}.json"
+
+            upload_bytes(pdf_storage_path, pdf_path.read_bytes(), content_type="application/pdf")
+            uploaded_paths.append(pdf_storage_path)
+            pages_bytes = json.dumps(pages_metadata, indent=2, ensure_ascii=False).encode("utf-8")
+            upload_bytes(extract_storage_path, pages_bytes, content_type="application/json")
+            uploaded_paths.append(extract_storage_path)
+
+            record_document(
+                filename=filename,
+                file_path=pdf_storage_path,
+                json_extract_path=extract_storage_path,
+                file_size_bytes=file_size,
+                page_count=page_count,
+                status="processed",
+            )
+            recorded = True
+            embed(chunks_data, filename)
+        except Exception as e:
+            logger.exception("[Orchestrator] Supabase upload/embedding failed for '%s': %s", filename, e)
+            try:
+                if recorded:
+                    delete_document_record(filename)
+                elif uploaded_paths:
+                    delete_storage_files(uploaded_paths)
+            except Exception as rollback_err:
+                logger.warning("[Orchestrator] Rollback cleanup failed for '%s': %s", filename, rollback_err)
+            raise HTTPException(
+                status_code=502,
+                detail="PDF processed but could not upload to storage. Please retry.",
+            )
+
+        return {
+            "filename": filename,
+            "page_count": page_count,
+            "status": "processed",
+        }
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+def stream_query(request: str, doc_name: str | None = None, history: list[dict] | None = None):
+    """Performs retrieval and yields SSE events: sources, token chunks, and done."""
+    try:
+        candidates = get_retrieval().search(request, doc_name=doc_name)
+        chunks = rerank(request, candidates, top_k=4)
     except EmptyCollectionError:
         yield f"data: {json.dumps({'type': 'error', 'detail': 'No documents have been uploaded yet. Please upload a PDF first.'})}\n\n"
         return
-    
     except DocumentNotFoundError as e:
-        yield f"data: {json.dumps({'type': 'error', 'detail': str(e)})}\n\n"     
+        yield f"data: {json.dumps({'type': 'error', 'detail': str(e)})}\n\n"
         return
-
     except Exception as e:
-        logger.exception("Retruival failed: %s", e)
+        logger.exception("Retrieval failed: %s", e)
         yield f"data: {json.dumps({'type': 'error', 'detail': 'Failed to search documents. Are any PDFs embedded?'})}\n\n"
         return
 
@@ -111,11 +183,7 @@ def stream_query( request: str, doc_name: str | None = None, history: list[dict]
         yield f"data: {json.dumps({'type': 'error', 'detail': 'No relevant content found in the documents.'})}\n\n"
         return
 
-    sources = [
-        {"page": c["metadata"]["page_number"]}
-        for c in chunks
-    ]
-
+    sources = [{"page": p} for p in dict.fromkeys(c["metadata"]["page_number"] for c in chunks)]
     yield f"data: {json.dumps({'type': 'sources', 'sources': sources})}\n\n"
 
     prompt = build_prompt(request, chunks)
@@ -128,5 +196,4 @@ def stream_query( request: str, doc_name: str | None = None, history: list[dict]
         yield f"data: {json.dumps({'type': 'error', 'detail': 'LLM streaming failed.'})}\n\n"
         return
 
-    yield f"data: {json.dumps({'type': 'done'})}\n\n"      
-    
+    yield f"data: {json.dumps({'type': 'done'})}\n\n"
