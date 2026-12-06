@@ -88,7 +88,7 @@ uv run uvicorn app:app --reload --port 8000
 | `EMBEDDING_MODEL` | `BAAI/bge-small-en-v1.5` | SentenceTransformer model (`384`-dim matches schema) |
 | `CHUNK_SIZE` | `1200` | Text splitter chunk size |
 | `CHUNK_OVERLAP` | `200` | Text splitter chunk overlap |
-| `CORS_ORIGINS` | `*` | Comma-separated allowed browser origins |
+| `CORS_ORIGINS` | `http://localhost:5173` | Comma-separated allowed browser origins |
 | `DEBUG` | `false` | FastAPI debug mode |
 
 ### 3. Frontend

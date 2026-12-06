@@ -153,7 +153,6 @@ export default function UploadSidebar({ activeDoc, onSelectDoc, isCollapsed = fa
                 <div className="w-full h-15 px-5 flex items-center justify-between" id="Title">
                     <h2 className="text-gray-200"> Sources </h2>
                     <Button
-                        variant="default"
                         onClick={onToggleCollapse}
                         aria-label="Collapse sources panel"
                         title="Collapse sources panel"
@@ -166,7 +165,6 @@ export default function UploadSidebar({ activeDoc, onSelectDoc, isCollapsed = fa
                 {/* Upload button area */}
                 <div className="w-full h-10 my-5 px-5 flex items-center justify-center" id="Upload Button">
                     <Button
-                        variant="default"
                         onClick={() => fileInputRef.current?.click()}
                         disabled={isUploading}
                         className="flex gap-2 rounded-2xl justify-center bg-[#0E0E0E] w-full h-full items-center cursor-pointer hover:bg-[#151515] transition-colors">

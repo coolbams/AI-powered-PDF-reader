@@ -1,10 +1,73 @@
-import { useEffect, useRef, useState } from "react"
+import { memo, useEffect, useMemo, useRef, useState } from "react"
 import { AlertCircle, Bot, Send, UserRound, FileText, PanelRight } from "lucide-react"
-import { Button } from "./ui/button"
-import { Textarea } from "./ui/textarea"
+import { Button } from "@base-ui/react/button"
 import { marked } from "marked"
 import DOMPurify from "dompurify"
 import { API_BASE_URL } from "../config"
+import { readSseStream } from "../lib/sse"
+
+const ChatMessage = memo(function ChatMessage({ message, isStreaming, onJumpToPage }) {
+    const sanitizedHtml = useMemo(
+        () =>
+            message.role === "assistant" && message.content
+                ? DOMPurify.sanitize(marked.parse(message.content))
+                : "",
+        [message.role, message.content]
+    )
+
+    return (
+        <article className="flex items-start gap-2.5">
+            <span className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-full bg-[#2A2A2A] text-gray-300">
+                {message.role === "assistant" ? (
+                    <Bot className="size-4" aria-hidden="true" />
+                ) : (
+                    <UserRound className="size-4" aria-hidden="true" />
+                )}
+            </span>
+            <div className="min-w-0 flex-1">
+                {message.content ? (
+                    message.role === "assistant" ? (
+                        <div className="text-sm leading-6 text-gray-200">
+                            <div
+                                className="chat-markdown"
+                                dangerouslySetInnerHTML={{ __html: sanitizedHtml }}
+                            />
+                            {isStreaming && (
+                                <span className="inline-block w-1.5 h-4 ml-1 bg-gray-400 animate-pulse align-middle" />
+                            )}
+                        </div>
+                    ) : (
+                        <p className="whitespace-pre-wrap wrap-break-words text-sm leading-6 text-gray-200">
+                            {message.content}
+                        </p>
+                    )
+                ) : isStreaming ? (
+                    <div className="flex items-center gap-2 text-xs text-gray-400 py-1" role="status">
+                        <span className="inline-block size-2 rounded-full bg-gray-400 animate-ping" />
+                        Thinking...
+                    </div>
+                ) : null}
+
+                {message.sources?.length > 0 && (
+                    <div className="mt-3 flex flex-wrap gap-1.5">
+                        {message.sources.map((source, index) => (
+                            <button
+                                key={`${source.page}-${index}`}
+                                type="button"
+                                onClick={() => onJumpToPage?.(source.page)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-medium bg-zinc-800 hover:bg-zinc-700 text-gray-200 hover:text-gray-300 border border-zinc-700/60 transition-colors cursor-pointer group"
+                                title={`Jump to Page ${source.page}`}
+                            >
+                                <FileText className="size-3 text-gray-400/70 group-hover:text-gray-200" />
+                                Page {source.page}
+                            </button>
+                        ))}
+                    </div>
+                )}
+            </div>
+        </article>
+    )
+})
 
 export default function ChatbotPane({ activeDoc, onJumpToPage, isCollapsed = false, onToggleCollapse }) {
     const [messages, setMessages] = useState([])
@@ -12,22 +75,31 @@ export default function ChatbotPane({ activeDoc, onJumpToPage, isCollapsed = fal
     const [isLoading, setIsLoading] = useState(false)
     const [error, setError] = useState("")
     const requestControllerRef = useRef(null)
+    const messagesContainerRef = useRef(null)
     const messagesEndRef = useRef(null)
+    const shouldAutoScrollRef = useRef(true)
 
     useEffect(() => {
         setMessages([])
         setDraft("")
         setError("")
         setIsLoading(false)
+        shouldAutoScrollRef.current = true
 
         return () => requestControllerRef.current?.abort()
     }, [activeDoc])
 
     useEffect(() => {
-        if (!isCollapsed) {
-            messagesEndRef.current?.scrollIntoView({ behavior: "smooth" })
+        if (!isCollapsed && shouldAutoScrollRef.current) {
+            messagesEndRef.current?.scrollIntoView({ behavior: "auto" })
         }
     }, [messages, isLoading, isCollapsed])
+
+    const handleMessagesScroll = () => {
+        const el = messagesContainerRef.current
+        if (!el) return
+        shouldAutoScrollRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80
+    }
 
     const handleSubmit = async (event) => {
         event.preventDefault()
@@ -51,6 +123,7 @@ export default function ChatbotPane({ activeDoc, onJumpToPage, isCollapsed = fal
 
         const controller = new AbortController()
         requestControllerRef.current = controller
+        shouldAutoScrollRef.current = true
 
         // Add user query and placeholder assistant message immediately
         setMessages((currentMessages) => [...currentMessages, userMessage, assistantPlaceholder])
@@ -70,61 +143,29 @@ export default function ChatbotPane({ activeDoc, onJumpToPage, isCollapsed = fal
                 throw new Error("Failed to connect to the streaming server.")
             }
 
-            const reader = response.body.getReader()
-            const decoder = new TextDecoder("utf-8")
-            let buffer = ""
-
-            const handleSsePart = (part) => {
-                const trimmed = part.trim()
-                if (!trimmed.startsWith("data: ")) return
-
-                let eventData
-                try {
-                    eventData = JSON.parse(trimmed.slice(6))
-                } catch {
-                    return
-                }
-
-                if (eventData.type === "sources") {
+            await readSseStream(response.body.getReader(), {
+                onSources: (sources) => {
                     setMessages((prev) =>
                         prev.map((msg) =>
                             msg.id === assistantMessageId
-                                ? { ...msg, sources: eventData.sources || [] }
+                                ? { ...msg, sources }
                                 : msg
                         )
                     )
-                } else if (eventData.type === "token") {
-                    if (eventData.token) {
+                },
+                onToken: (token) => {
+                    if (token) {
                         receivedTokens = true
                     }
                     setMessages((prev) =>
                         prev.map((msg) =>
                             msg.id === assistantMessageId
-                                ? { ...msg, content: msg.content + eventData.token }
+                                ? { ...msg, content: msg.content + token }
                                 : msg
                         )
                     )
-                } else if (eventData.type === "error") {
-                    throw new Error(eventData.detail || "Streaming error occurred.")
-                }
-            }
-
-            while (true) {
-                const { value, done } = await reader.read()
-                if (done) break
-
-                buffer += decoder.decode(value, { stream: true })
-                const parts = buffer.split("\n\n")
-                buffer = parts.pop()
-
-                for (const part of parts) {
-                    handleSsePart(part)
-                }
-            }
-
-            if (buffer.trim()) {
-                handleSsePart(buffer)
-            }
+                },
+            })
         } catch (requestError) {
             if (controller.signal.aborted) return
 
@@ -143,7 +184,7 @@ export default function ChatbotPane({ activeDoc, onJumpToPage, isCollapsed = fal
                 setIsLoading(false)
             }
         }
-    } 
+    }
 
     const handleKeyDown = (event) => {
         if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
@@ -151,6 +192,8 @@ export default function ChatbotPane({ activeDoc, onJumpToPage, isCollapsed = fal
             event.currentTarget.form?.requestSubmit()
         }
     }
+
+    const streamingMessageId = isLoading ? messages[messages.length - 1]?.id : null
 
     return (
         <div className="relative flex h-full min-h-0 w-full flex-col overflow-hidden rounded-2xl bg-[#1F1F1F]" id="chatbot-container">
@@ -204,7 +247,11 @@ export default function ChatbotPane({ activeDoc, onJumpToPage, isCollapsed = fal
                     </div>
                 </div>
 
-                <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-4 py-5">
+                <div
+                    ref={messagesContainerRef}
+                    onScroll={handleMessagesScroll}
+                    className="flex min-h-0 flex-1 flex-col overflow-y-auto px-4 py-5"
+                >
                     {!activeDoc ? (
                         <div className="m-auto max-w-56 text-center text-sm text-gray-500">
                             Select a document to start a conversation.
@@ -216,56 +263,12 @@ export default function ChatbotPane({ activeDoc, onJumpToPage, isCollapsed = fal
                     ) : (
                         <div className="flex flex-col gap-5">
                             {messages.map((message) => (
-                                <article key={message.id} className="flex items-start gap-2.5">
-                                    <span className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-full bg-[#2A2A2A] text-gray-300">
-                                        {message.role === "assistant" ? (
-                                            <Bot className="size-4" aria-hidden="true" />
-                                        ) : (
-                                            <UserRound className="size-4" aria-hidden="true" />
-                                        )}
-                                    </span>
-                                    <div className="min-w-0 flex-1">
-                                        {message.content ? (
-                                            message.role === "assistant" ? (
-                                                <div className="text-sm leading-6 text-gray-200">
-                                                    <div
-                                                        className="chat-markdown"
-                                                        dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(marked.parse(message.content)) }}
-                                                    />
-                                                    {isLoading && message.id === messages[messages.length - 1]?.id && (
-                                                        <span className="inline-block w-1.5 h-4 ml-1 bg-gray-400 animate-pulse align-middle" />
-                                                    )}
-                                                </div>
-                                            ) : (
-                                                <p className="whitespace-pre-wrap wrap-break-words text-sm leading-6 text-gray-200">
-                                                    {message.content}
-                                                </p>
-                                            )
-                                        ) : (
-                                            <div className="flex items-center gap-2 text-xs text-gray-400 py-1" role="status">
-                                                <span className="inline-block size-2 rounded-full bg-gray-400 animate-ping" />
-                                                Thinking...
-                                            </div>
-                                        )}
-
-                                        {message.sources?.length > 0 && (
-                                            <div className="mt-3 flex flex-wrap gap-1.5">
-                                                {message.sources.map((source, index) => (
-                                                    <button
-                                                        key={`${source.page}-${index}`}
-                                                        type="button"
-                                                        onClick={() => onJumpToPage?.(source.page)}
-                                                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-medium bg-zinc-800 hover:bg-zinc-700 text-gray-200 hover:text-gray-300 border border-zinc-700/60 transition-colors cursor-pointer group"
-                                                        title={`Jump to Page ${source.page}`}
-                                                    >
-                                                        <FileText className="size-3 text-gray-400/70 group-hover:text-gray-200" />
-                                                        Page {source.page}
-                                                    </button>
-                                                ))}
-                                            </div>
-                                        )}
-                                    </div>
-                                </article>
+                                <ChatMessage
+                                    key={message.id}
+                                    message={message}
+                                    isStreaming={message.id === streamingMessageId}
+                                    onJumpToPage={onJumpToPage}
+                                />
                             ))}
                         </div>
                     )}
@@ -281,7 +284,7 @@ export default function ChatbotPane({ activeDoc, onJumpToPage, isCollapsed = fal
 
                 <form onSubmit={handleSubmit} className="shrink-0 border-t border-zinc-800 p-3">
                     <div className="flex items-end gap-2 rounded-xl border border-zinc-700 bg-[#171717] p-2 focus-within:border-zinc-500">
-                        <Textarea
+                        <textarea
                             value={draft}
                             onChange={(event) => setDraft(event.target.value)}
                             onKeyDown={handleKeyDown}
@@ -289,15 +292,14 @@ export default function ChatbotPane({ activeDoc, onJumpToPage, isCollapsed = fal
                             aria-label="Ask a question about the selected document"
                             disabled={!activeDoc || isLoading}
                             rows={1}
-                            className="max-h-32 min-h-10 flex-1 border-0 bg-transparent px-2 py-2 text-sm text-white shadow-none focus-visible:ring-0 md:text-sm"
+                            className="field-sizing-content max-h-32 min-h-10 w-full flex-1 resize-none border-0 bg-transparent px-2 py-2 text-sm text-white outline-none placeholder:text-zinc-500 disabled:cursor-not-allowed disabled:opacity-50"
                         />
                         <Button
                             type="submit"
-                            size="icon"
                             aria-label="Send message"
                             title="Send message"
                             disabled={!activeDoc || !draft.trim() || isLoading}
-                            className="size-9 rounded-lg bg-gray-400 text-black hover:bg-white"
+                            className="inline-flex size-9 shrink-0 items-center justify-center rounded-lg bg-gray-400 text-black hover:bg-white disabled:pointer-events-none disabled:opacity-50 transition-colors cursor-pointer"
                         >
                             <Send className="size-4" aria-hidden="true" />
                         </Button>

@@ -1,8 +1,5 @@
-import json
 import os
-import tempfile
 import unittest
-from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from core import embeddings as embeddings_module
@@ -23,7 +20,7 @@ def _mock_supabase_with_existing(existing_ids=None):
     existing_rows = [{"id": cid} for cid in (existing_ids or [])]
     mock_select_res = MagicMock()
     mock_select_res.data = existing_rows
-    mock_table.select.return_value.eq.return_value.range.return_value.execute.return_value = mock_select_res
+    mock_table.select.return_value.eq.return_value.order.return_value.range.return_value.execute.return_value = mock_select_res
     mock_table.upsert.return_value.execute.return_value = MagicMock(data=[])
     mock_table.delete.return_value.in_.return_value.execute.return_value = MagicMock(data=[])
     return mock_client, mock_table
@@ -60,7 +57,7 @@ class TestEmbeddings(unittest.TestCase):
 
         with patch.dict(
             os.environ,
-            {"EMBEDDING_MODEL": "BAAI/bge-small-en-v1.5", "EMBEDDING_TRUST_REMOTE_CODE": ""},
+            {"EMBEDDING_MODEL": "BAAI/bge-small-en-v1.5"},
         ):
             model = EmbeddingModel()
             mock_st.assert_called_once()
@@ -114,34 +111,6 @@ class TestEmbeddings(unittest.TestCase):
                 }
             ],
         )
-
-    @patch("core.embeddings.get_supabase_client")
-    @patch("core.embeddings.get_embed_model")
-    def test_embed_with_file_path(self, mock_get_model, mock_get_client):
-        mock_embeder = MagicMock()
-        mock_embeder.embed_documents.return_value = [[0.3, 0.4]]
-        mock_get_model.return_value = mock_embeder
-
-        mock_client, mock_table = _mock_supabase_with_existing([])
-        mock_get_client.return_value = mock_client
-
-        sample_chunks = [
-            {"text": "From file", "metadata": {"page_number": 3}}
-        ]
-
-        with tempfile.NamedTemporaryFile("w+", suffix=".json", delete=False) as tmp:
-            json.dump(sample_chunks, tmp)
-            tmp_path = tmp.name
-
-        try:
-            embed(tmp_path, "file_doc.pdf")
-            mock_embeder.embed_documents.assert_called_once_with(["From file"])
-            mock_table.upsert.assert_called_once()
-            upserted_row = mock_table.upsert.call_args[0][0][0]
-            self.assertEqual(upserted_row["document_filename"], "file_doc.pdf")
-            self.assertEqual(upserted_row["doc_name"], "file_doc")
-        finally:
-            Path(tmp_path).unlink(missing_ok=True)
 
     @patch("core.embeddings.get_supabase_client")
     @patch("core.embeddings.get_embed_model")
@@ -249,7 +218,7 @@ class TestEmbeddings(unittest.TestCase):
         mock_client = MagicMock()
         mock_table = MagicMock()
         mock_client.table.return_value = mock_table
-        mock_table.select.return_value.eq.return_value.range.return_value.execute.side_effect = [
+        mock_table.select.return_value.eq.return_value.order.return_value.range.return_value.execute.side_effect = [
             MagicMock(data=[{"id": "big_doc_page1_chunk0"}, {"id": "big_doc_page2_chunk1"}]),
             MagicMock(data=[{"id": "big_doc_page3_chunk2"}]),
         ]
@@ -259,7 +228,8 @@ class TestEmbeddings(unittest.TestCase):
 
         embed([{"text": "Only chunk", "metadata": {"page_number": 1}}], "big_doc")
 
-        range_calls = mock_table.select.return_value.eq.return_value.range.call_args_list
+        mock_table.select.return_value.eq.return_value.order.assert_called_with("id")
+        range_calls = mock_table.select.return_value.eq.return_value.order.return_value.range.call_args_list
         self.assertEqual(range_calls[0][0], (0, 1))
         self.assertEqual(range_calls[1][0], (2, 3))
         _, deleted_ids = mock_table.delete.return_value.in_.call_args[0]

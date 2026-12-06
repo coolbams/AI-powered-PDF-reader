@@ -2,7 +2,6 @@ import asyncio
 import json
 import logging
 import os
-from pathlib import Path
 from typing import Literal
 
 from dotenv import load_dotenv
@@ -16,6 +15,7 @@ from applog.middleware import RequestLoggingMiddleware
 try:
     from core import orchestrator
     from core.doc_selector import set_document
+    from core.filenames import reject_path_traversal, strip_pdf_suffix
     from core.supabase_service import (
         delete_document_record,
         download_bytes,
@@ -24,6 +24,7 @@ try:
 except ImportError:
     from backend.core import orchestrator
     from backend.core.doc_selector import set_document
+    from backend.core.filenames import reject_path_traversal, strip_pdf_suffix
     from backend.core.supabase_service import (
         delete_document_record,
         download_bytes,
@@ -33,8 +34,6 @@ except ImportError:
 load_dotenv()
 setup_logging(level="INFO", log_dir="logs")
 logger = logging.getLogger(__name__)
-
-BASE_DIR = Path(__file__).resolve().parent
 
 
 class HistoryMessage(BaseModel):
@@ -58,7 +57,7 @@ class AskRequest(BaseModel):
 debug_mode = os.getenv("DEBUG", "false").strip().lower() in {"1", "true", "yes", "on"}
 app = FastAPI(debug=debug_mode, title="Bud's Rag Server")
 
-origins_env = os.getenv("CORS_ORIGINS", "*")
+origins_env = os.getenv("CORS_ORIGINS") or "http://localhost:5173"
 allowed_origins = [o.strip() for o in origins_env.split(",") if o.strip()]
 
 app.add_middleware(RequestLoggingMiddleware)
@@ -114,13 +113,15 @@ def get_selected_doc(filename: str):
 @app.delete("/files/{filename}")
 def delete_selected_doc(filename: str):
     """Deletes a document, its storage assets, and its cascaded pgvector chunks."""
-    if ".." in filename or "/" in filename or "\\" in filename:
-        raise HTTPException(
-            status_code=400,
-            detail="Invalid filename: path traversal characters are not permitted.",
-        )
+    reject_path_traversal(filename)
 
-    if not delete_document_record(filename):
+    try:
+        deleted = delete_document_record(filename)
+    except Exception:
+        logger.exception("Failed to delete document '%s'", filename)
+        raise HTTPException(status_code=502, detail="Failed to delete document from storage.")
+
+    if not deleted:
         raise HTTPException(status_code=404, detail=f"File '{filename}' not found.")
 
     return {"filename": filename, "status": "deleted"}
@@ -130,12 +131,8 @@ def delete_selected_doc(filename: str):
 @app.get("/markdown/{filename}")
 def get_extracted_markdown(filename: str):
     """Returns the parsed per-page markdown list from Supabase Storage."""
-    if ".." in filename or "/" in filename or "\\" in filename:
-        raise HTTPException(status_code=400, detail="Invalid filename: path traversal characters are not permitted.")
-
-    safe_name = Path(filename).name
-    if safe_name.lower().endswith(".pdf"):
-        safe_name = Path(safe_name).stem
+    reject_path_traversal(filename)
+    safe_name = strip_pdf_suffix(filename)
 
     raw_json = download_bytes(f"extracts/{safe_name}.json")
     if raw_json:
@@ -143,6 +140,7 @@ def get_extracted_markdown(filename: str):
             pages = json.loads(raw_json.decode("utf-8"))
             return {"filename": safe_name, "pages": pages}
         except Exception:
-            pass
+            logger.exception("Corrupted markdown extract for '%s'", filename)
+            raise HTTPException(status_code=502, detail=f"Corrupted markdown extract for '{filename}'.")
 
     raise HTTPException(status_code=404, detail=f"Markdown extract for '{filename}' not found.")

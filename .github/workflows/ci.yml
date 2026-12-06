@@ -52,5 +52,8 @@ jobs:
       - name: Run linter
         run: npm run lint --prefix frontend
 
+      - name: Run frontend tests
+        run: npm test --prefix frontend
+
       - name: Run production build
         run: npm run build --prefix frontend

@@ -1,10 +1,10 @@
-import json
 import os
 import threading
 from pathlib import Path
 from dotenv import load_dotenv
 from sentence_transformers import SentenceTransformer
 
+from .filenames import ensure_pdf_filename, strip_pdf_suffix
 from .supabase_service import get_supabase_client
 
 load_dotenv()
@@ -27,14 +27,6 @@ def get_configured_embedding_model_name() -> str:
     return os.getenv("EMBEDDING_MODEL") or DEFAULT_EMBEDDING_MODEL
 
 
-def _should_trust_remote_code(model_name: str) -> bool:
-    """Resolves trust_remote_code from env or defaults to True only for Nomic models."""
-    env_flag = os.getenv("EMBEDDING_TRUST_REMOTE_CODE")
-    if env_flag is not None and env_flag.strip() != "":
-        return env_flag.strip().lower() in {"1", "true", "yes", "on"}
-    return model_name.startswith("nomic-ai/")
-
-
 def get_embed_model() -> "EmbeddingModel":
     """Returns the cached EmbeddingModel instance, instantiating it on first call."""
     global _embed_model
@@ -55,14 +47,12 @@ class EmbeddingModel:
         self.model = SentenceTransformer(
             resolved_model,
             local_files_only=False,
-            trust_remote_code=_should_trust_remote_code(resolved_model),
+            trust_remote_code=False,
             cache_folder=cache_folder,
         )
 
     def _prefixes(self) -> tuple[str, str]:
         lowered = self.model_name.lower()
-        if lowered.startswith("nomic-ai/"):
-            return "search_document: ", "search_query: "
         if "bge-" in lowered:
             return "", "Represent this sentence for searching relevant passages: "
         return "", ""
@@ -109,6 +99,7 @@ def _fetch_existing_chunk_ids(client, doc_name: str) -> set[str]:
             client.table("document_chunks")
             .select("id")
             .eq("doc_name", doc_name)
+            .order("id")
             .range(offset, offset + EXISTING_IDS_PAGE_SIZE - 1)
             .execute()
         )
@@ -122,26 +113,18 @@ def _fetch_existing_chunk_ids(client, doc_name: str) -> set[str]:
     return existing_ids
 
 
-def embed(chunks: list[dict] | str | Path, filename: str) -> None:
-    """Generates embeddings for chunks and stores them in Supabase pgvector.
-    Accepts either an in-memory list of chunk dicts or a path to a JSON chunks file."""
+def embed(chunks: list[dict], filename: str) -> None:
+    """Generates embeddings for chunks and stores them in Supabase pgvector."""
     try:
-        if isinstance(chunks, (str, Path)):
-            with open(chunks, "r", encoding="utf-8") as f:
-                chunks_list = json.load(f)
-        else:
-            chunks_list = chunks
-
-        if not chunks_list:
+        if not chunks:
             return
 
-        safe_name = Path(filename).name
-        stem = safe_name[:-4] if safe_name.lower().endswith(".pdf") else safe_name
-        document_filename = safe_name if safe_name.lower().endswith(".pdf") else f"{safe_name}.pdf"
+        stem = strip_pdf_suffix(filename)
+        document_filename = ensure_pdf_filename(filename)
 
         embeder = get_embed_model()
-        texts = [chunk["text"] for chunk in chunks_list]
-        ids = generate_ids(chunks_list, stem)
+        texts = [chunk["text"] for chunk in chunks]
+        ids = generate_ids(chunks, stem)
         embeddings = embeder.embed_documents(texts)
 
         client = get_supabase_client()
@@ -157,7 +140,7 @@ def embed(chunks: list[dict] | str | Path, filename: str) -> None:
                 "content": chunk["text"],
                 "embedding": embedding,
             }
-            for idx, (chunk_id, chunk, embedding) in enumerate(zip(ids, chunks_list, embeddings))
+            for idx, (chunk_id, chunk, embedding) in enumerate(zip(ids, chunks, embeddings))
         ]
 
         for batch in _iter_batches(rows, UPSERT_BATCH_SIZE):
@@ -167,12 +150,6 @@ def embed(chunks: list[dict] | str | Path, filename: str) -> None:
         for batch_ids in _iter_batches(obsolete_ids, UPSERT_BATCH_SIZE):
             client.table("document_chunks").delete().in_("id", batch_ids).execute()
 
-    except FileNotFoundError:
-        print(f"Error: Chunks file not found: {chunks}")
-        raise
-    except json.JSONDecodeError as e:
-        print(f"Error: Invalid JSON in chunks file: {e}")
-        raise
     except Exception as e:
         print(f"Error during embedding: {e}")
         raise

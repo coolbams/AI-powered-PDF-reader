@@ -1,6 +1,6 @@
-import { BookOpen, Settings } from "lucide-react"
+import { BookOpen } from "lucide-react"
 
-export default function Header({ activeDoc, onOpenSettings }) {
+export default function Header({ activeDoc }) {
     const title = activeDoc || "Bud PDF Reader"
 
     return (
@@ -18,18 +18,6 @@ export default function Header({ activeDoc, onOpenSettings }) {
                     {title}
                 </h1>
             </div>
-
-            {onOpenSettings && (
-                <button
-                    type="button"
-                    onClick={onOpenSettings}
-                    aria-label="Settings"
-                    title="Settings"
-                    className="h-10 w-10 shrink-0 flex items-center justify-center rounded-xl bg-[#1F1F1F] text-gray-300 hover:bg-[#2A2A2A] hover:text-white transition-colors cursor-pointer"
-                >
-                    <Settings className="h-5 w-5" aria-hidden="true" />
-                </button>
-            )}
         </div>
     )
 }

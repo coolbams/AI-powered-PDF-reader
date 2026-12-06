@@ -18,29 +18,18 @@ CREATE TABLE IF NOT EXISTS public.documents (
 -- Index for fast filename lookups
 CREATE INDEX IF NOT EXISTS idx_documents_filename ON public.documents(filename);
 
--- 2. Create the storage bucket 'pdf-reader' (if not already existing)
+-- 2. Create the private storage bucket 'pdf-reader' (or lock it down if it already exists)
 INSERT INTO storage.buckets (id, name, public)
-VALUES ('pdf-reader', 'pdf-reader', true)
-ON CONFLICT (id) DO NOTHING;
+VALUES ('pdf-reader', 'pdf-reader', false)
+ON CONFLICT (id) DO UPDATE SET public = false;
 
--- 3. Storage Policies (Adjust as needed for public read or authenticated access)
--- Allow public access to view/download files from the pdf-reader bucket
-CREATE POLICY "Public Read Access"
-ON storage.objects FOR SELECT
-USING (bucket_id = 'pdf-reader');
+-- 3. Lock down storage & tables: backend uses service_role (bypasses RLS) and mints signed URLs
+DROP POLICY IF EXISTS "Public Read Access" ON storage.objects;
+DROP POLICY IF EXISTS "Public/Service Upload Access" ON storage.objects;
+DROP POLICY IF EXISTS "Public/Service Update Access" ON storage.objects;
+DROP POLICY IF EXISTS "Public/Service Delete Access" ON storage.objects;
 
--- Allow service role or authenticated uploads
-CREATE POLICY "Public/Service Upload Access"
-ON storage.objects FOR INSERT
-WITH CHECK (bucket_id = 'pdf-reader');
-
-CREATE POLICY "Public/Service Update Access"
-ON storage.objects FOR UPDATE
-USING (bucket_id = 'pdf-reader');
-
-CREATE POLICY "Public/Service Delete Access"
-ON storage.objects FOR DELETE
-USING (bucket_id = 'pdf-reader');
+ALTER TABLE public.documents ENABLE ROW LEVEL SECURITY;
 
 -- 4. Enable pgvector and create document_chunks table + match_chunks RPC (384-dim for BAAI/bge-small-en-v1.5)
 CREATE EXTENSION IF NOT EXISTS vector;
@@ -56,15 +45,16 @@ CREATE TABLE IF NOT EXISTS public.document_chunks (
     created_at TIMESTAMPTZ DEFAULT NOW()
 );
 
+ALTER TABLE public.document_chunks ENABLE ROW LEVEL SECURITY;
+
 CREATE INDEX IF NOT EXISTS idx_document_chunks_doc_name
 ON public.document_chunks(doc_name);
 
 CREATE INDEX IF NOT EXISTS idx_document_chunks_document_filename
 ON public.document_chunks(document_filename);
 
-CREATE INDEX IF NOT EXISTS idx_document_chunks_embedding
-ON public.document_chunks
-USING hnsw (embedding vector_cosine_ops);
+-- shortcut: exact per-doc cosine scan via idx_document_chunks_doc_name; add HNSW + iterative_scan if searching across all docs past ~50k chunks
+DROP INDEX IF EXISTS public.idx_document_chunks_embedding;
 
 CREATE OR REPLACE FUNCTION public.match_chunks (
     query_embedding VECTOR(384),
@@ -91,7 +81,6 @@ BEGIN
     FROM public.document_chunks dc
     WHERE filter_doc_name IS NULL
        OR dc.doc_name = filter_doc_name
-       OR dc.document_filename = filter_doc_name
     ORDER BY dc.embedding <=> query_embedding
     LIMIT match_count;
 END;

@@ -87,12 +87,13 @@ class TestUploadSave(unittest.TestCase):
 
 
 class TestUploadProcess(unittest.TestCase):
+    @patch("core.orchestrator.get_document_record", return_value=None)
     @patch("core.orchestrator.embed")
     @patch("core.orchestrator.record_document")
     @patch("core.orchestrator.upload_bytes")
     @patch("core.orchestrator.parse_pdf")
     def test_process_uploads_two_files_embeds_after_record_and_cleans_temp_dir(
-        self, mock_parse, mock_upload, mock_record, mock_embed
+        self, mock_parse, mock_upload, mock_record, mock_embed, mock_get_record
     ):
         """process() uploads PDF + extracts JSON, commits DB row, embeds into pgvector, and deletes temp dir."""
         tmp = Path(tempfile.mkdtemp())
@@ -125,9 +126,10 @@ class TestUploadProcess(unittest.TestCase):
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
+    @patch("core.orchestrator.get_document_record", return_value=None)
     @patch("core.orchestrator.upload_bytes", side_effect=ConnectionError("Network down"))
     @patch("core.orchestrator.parse_pdf", return_value=([{"page_number": 1, "text": "Hello"}], [], 1))
-    def test_process_cleans_temp_dir_on_upload_failure(self, mock_parse, mock_upload):
+    def test_process_cleans_temp_dir_on_upload_failure(self, mock_parse, mock_upload, mock_get_record):
         """process() raises 502 and still deletes temp dir if Supabase upload fails."""
         tmp = Path(tempfile.mkdtemp())
         pdf_path = tmp / "sample.pdf"
@@ -141,13 +143,14 @@ class TestUploadProcess(unittest.TestCase):
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
+    @patch("core.orchestrator.get_document_record", return_value=None)
     @patch("core.orchestrator.delete_document_record")
     @patch("core.orchestrator.embed", side_effect=RuntimeError("Embed failed"))
     @patch("core.orchestrator.record_document")
     @patch("core.orchestrator.upload_bytes")
     @patch("core.orchestrator.parse_pdf", return_value=([{"page_number": 1, "text": "Hello"}], [], 1))
     def test_process_rolls_back_document_record_when_embed_fails(
-        self, mock_parse, mock_upload, mock_record, mock_embed, mock_delete_record
+        self, mock_parse, mock_upload, mock_record, mock_embed, mock_delete_record, mock_get_record
     ):
         """process() deletes the DB row and storage objects if embed() fails after recording."""
         tmp = Path(tempfile.mkdtemp())
@@ -163,11 +166,12 @@ class TestUploadProcess(unittest.TestCase):
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
+    @patch("core.orchestrator.get_document_record", return_value=None)
     @patch("core.orchestrator.delete_storage_files")
     @patch("core.orchestrator.upload_bytes", side_effect=[None, ConnectionError("JSON upload failed")])
     @patch("core.orchestrator.parse_pdf", return_value=([{"page_number": 1, "text": "Hello"}], [], 1))
     def test_process_rolls_back_uploaded_files_when_second_upload_fails(
-        self, mock_parse, mock_upload, mock_delete_files
+        self, mock_parse, mock_upload, mock_delete_files, mock_get_record
     ):
         """process() removes partial storage uploads if failure happens before record_document()."""
         tmp = Path(tempfile.mkdtemp())
@@ -179,6 +183,31 @@ class TestUploadProcess(unittest.TestCase):
                 process(pdf_path, "sample.pdf", 13)
             self.assertEqual(ctx.exception.status_code, 502)
             mock_delete_files.assert_called_once_with(["pdfs/sample.pdf"])
+            self.assertFalse(tmp.exists())
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    @patch("core.orchestrator.delete_storage_files")
+    @patch("core.orchestrator.delete_document_record")
+    @patch("core.orchestrator.embed", side_effect=RuntimeError("Embed failed"))
+    @patch("core.orchestrator.record_document")
+    @patch("core.orchestrator.upload_bytes")
+    @patch("core.orchestrator.get_document_record", return_value={"filename": "sample.pdf"})
+    @patch("core.orchestrator.parse_pdf", return_value=([{"page_number": 1, "text": "Hello"}], [], 1))
+    def test_process_does_not_delete_existing_document_on_reupload_failure(
+        self, mock_parse, mock_get_record, mock_upload, mock_record, mock_embed, mock_delete_record, mock_delete_files
+    ):
+        """process() preserves an existing document instead of deleting it when re-upload fails."""
+        tmp = Path(tempfile.mkdtemp())
+        pdf_path = tmp / "sample.pdf"
+        pdf_path.write_bytes(b"%PDF-1.4 mock")
+
+        try:
+            with self.assertRaises(HTTPException) as ctx:
+                process(pdf_path, "sample.pdf", 13)
+            self.assertEqual(ctx.exception.status_code, 502)
+            mock_delete_record.assert_not_called()
+            mock_delete_files.assert_not_called()
             self.assertFalse(tmp.exists())
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
@@ -254,12 +283,26 @@ class TestAppEndpoints(unittest.TestCase):
         response = self.client.delete("/files/..invalid")
         self.assertEqual(response.status_code, 400)
 
+    @patch("app.delete_document_record", side_effect=RuntimeError("DB down"))
+    def test_delete_file_returns_502_on_supabase_error(self, mock_delete):
+        """DELETE /files/{filename} returns 502 when Supabase deletion errors."""
+        response = self.client.delete("/files/sample")
+        self.assertEqual(response.status_code, 502)
+
     def test_upload_rejects_non_pdf(self):
         """POST /upload rejects files without .pdf extension."""
         files = {"file": ("malicious.txt", b"plain text", "text/plain")}
         response = self.client.post("/upload", files=files)
         self.assertEqual(response.status_code, 400)
         self.assertIn("Only PDF files are accepted", response.text)
+
+    def test_upload_rejects_empty_or_invalid_pdf_stem(self):
+        """POST /upload rejects empty or dot-only PDF stems."""
+        for bad_name in (".pdf", "  .pdf", "..pdf"):
+            files = {"file": (bad_name, b"%PDF-1.4", "application/pdf")}
+            response = self.client.post("/upload", files=files)
+            self.assertEqual(response.status_code, 400)
+            self.assertIn("Invalid PDF filename", response.text)
 
     def test_upload_rejects_empty_file(self):
         """POST /upload rejects empty files."""
@@ -285,6 +328,12 @@ class TestAppEndpoints(unittest.TestCase):
         """GET /markdown/{filename} returns 400 when traversal is attempted."""
         response = self.client.get("/markdown/..invalid")
         self.assertEqual(response.status_code, 400)
+
+    @patch("app.download_bytes", return_value=b"{bad json")
+    def test_markdown_endpoint_returns_502_on_corrupted_json(self, mock_download):
+        """GET /markdown/{filename} returns 502 when extracted JSON is corrupted."""
+        response = self.client.get("/markdown/sample")
+        self.assertEqual(response.status_code, 502)
 
     @patch("app.download_bytes")
     def test_markdown_endpoint_success(self, mock_download):

@@ -9,7 +9,7 @@ authors = [
 requires-python = ">=3.14"
 dependencies = [
     "applog[fastapi]",
-    "dotenv>=0.9.9",
+    "python-dotenv>=1.2.3",
     "fastapi[standard]>=0.141.1",
     "groq>=1.7.0",
     "langchain-text-splitters>=1.1.2",

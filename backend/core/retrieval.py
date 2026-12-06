@@ -1,8 +1,7 @@
-from pathlib import Path
-
 from . import embeddings as embeddings_module
 from .embeddings import EmbeddingModel
 from .exceptions import EmptyCollectionError, DocumentNotFoundError
+from .filenames import strip_pdf_suffix
 from .supabase_service import get_supabase_client
 
 def get_embed_model() -> EmbeddingModel:
@@ -27,10 +26,7 @@ class Retrieval:
         """Embeds the query and returns the top-k most relevant chunks from Supabase pgvector.
         If doc_name is provided, filters results to that document only."""
         client = get_supabase_client()
-        normalized_doc = None
-        if doc_name:
-            safe_doc = Path(doc_name).name
-            normalized_doc = safe_doc[:-4] if safe_doc.lower().endswith(".pdf") else safe_doc
+        normalized_doc = strip_pdf_suffix(doc_name) if doc_name else None
 
         if normalized_doc:
             doc_check = (

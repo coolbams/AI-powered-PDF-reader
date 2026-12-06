@@ -121,9 +121,34 @@ class TestSupabaseService(unittest.TestCase):
                 supabase_service.list_document_filenames()
 
     def test_delete_document_record_deletes_storage_and_resolved_filename(self):
+        call_order = []
         mock_client = MagicMock()
         mock_table = MagicMock()
         mock_client.table.return_value = mock_table
+        mock_table.delete.return_value.eq.return_value.execute.side_effect = (
+            lambda: call_order.append("db_delete") or MagicMock()
+        )
+
+        doc = {
+            "filename": "report.pdf",
+            "file_path": "pdfs/report.pdf",
+            "json_extract_path": "extracts/report.json",
+        }
+        with patch("core.supabase_service.get_supabase_client", return_value=mock_client), \
+             patch("core.supabase_service.get_document_record", return_value=doc), \
+             patch("core.supabase_service.delete_storage_files", side_effect=lambda paths: call_order.append("storage_delete") or True) as mock_del_files:
+            result = supabase_service.delete_document_record("report")
+
+        self.assertTrue(result)
+        self.assertEqual(call_order, ["db_delete", "storage_delete"])
+        mock_del_files.assert_called_once_with(["pdfs/report.pdf", "extracts/report.json"])
+        mock_table.delete.return_value.eq.assert_called_once_with("filename", "report.pdf")
+
+    def test_delete_document_record_raises_and_keeps_storage_when_db_delete_fails(self):
+        mock_client = MagicMock()
+        mock_table = MagicMock()
+        mock_client.table.return_value = mock_table
+        mock_table.delete.return_value.eq.return_value.execute.side_effect = RuntimeError("DB delete failed")
 
         doc = {
             "filename": "report.pdf",
@@ -133,11 +158,10 @@ class TestSupabaseService(unittest.TestCase):
         with patch("core.supabase_service.get_supabase_client", return_value=mock_client), \
              patch("core.supabase_service.get_document_record", return_value=doc), \
              patch("core.supabase_service.delete_storage_files") as mock_del_files:
-            result = supabase_service.delete_document_record("report")
+            with self.assertRaises(RuntimeError):
+                supabase_service.delete_document_record("report")
 
-        self.assertTrue(result)
-        mock_del_files.assert_called_once_with(["pdfs/report.pdf", "extracts/report.json"])
-        mock_table.delete.return_value.eq.assert_called_once_with("filename", "report.pdf")
+        mock_del_files.assert_not_called()
 
     def test_delete_document_record_returns_false_when_missing(self):
         mock_client = MagicMock()

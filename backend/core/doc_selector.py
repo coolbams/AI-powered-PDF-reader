@@ -1,8 +1,8 @@
-from pathlib import Path
 from fastapi import HTTPException
 from fastapi.responses import RedirectResponse
 import logging
 
+from .filenames import ensure_pdf_filename, reject_path_traversal
 from .supabase_service import create_signed_url, get_document_record
 
 log = logging.getLogger(__name__)
@@ -11,16 +11,8 @@ log = logging.getLogger(__name__)
 def set_document(selected_file: str) -> RedirectResponse:
     """Validates the requested PDF, guards against path traversal, and redirects to a signed Supabase URL."""
 
-    # Guard against directory traversal attempts
-    if ".." in selected_file or "/" in selected_file or "\\" in selected_file:
-        raise HTTPException(
-            status_code=400,
-            detail="Invalid filename: path traversal characters are not permitted.",
-        )
-
-    safe_name = Path(selected_file).name
-    if not safe_name.lower().endswith(".pdf"):
-        safe_name = f"{safe_name}.pdf"
+    reject_path_traversal(selected_file)
+    safe_name = ensure_pdf_filename(selected_file)
 
     expected_path = f"pdfs/{safe_name}"
     signed_url = create_signed_url(expected_path)
