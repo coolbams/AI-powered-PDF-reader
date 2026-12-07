@@ -1,26 +1,17 @@
-from . import embeddings as embeddings_module
-from .embeddings import EmbeddingModel
-from .exceptions import EmptyCollectionError, DocumentNotFoundError
-from .filenames import strip_pdf_suffix
-from .supabase_service import get_supabase_client
+from collections.abc import Callable
 
-def get_embed_model() -> EmbeddingModel:
-    """Returns the shared cached EmbeddingModel instance from core.embeddings."""
-    return embeddings_module.get_embed_model()
+from .exceptions import DocumentNotFoundError, EmptyCollectionError
+from .filenames import strip_pdf_suffix
+from .inference_client import embed_texts
+from .supabase_service import get_supabase_client
 
 
 class Retrieval:
     """Connects to Supabase pgvector and performs semantic search over embedded PDF chunks."""
 
-    def __init__(self, embed_model: EmbeddingModel | None = None):
-        """Stores an optional pre-built EmbeddingModel; defers model and DB access until search."""
-        self._embed_model = embed_model
-
-    @property
-    def embed(self) -> EmbeddingModel:
-        if self._embed_model is None:
-            self._embed_model = get_embed_model()
-        return self._embed_model
+    def __init__(self, embed_fn: Callable[[str], list[float]] | None = None):
+        """Stores an optional query embedding callable for testing; defaults to remote inference."""
+        self._embed_fn = embed_fn
 
     def search(self, query: str, user_id: str, top_k: int = 20, doc_name: str | None = None) -> list[dict]:
         """Embeds the query and returns the top-k most relevant chunks from Supabase pgvector for user_id.
@@ -59,7 +50,11 @@ class Retrieval:
             if not any_check.data:
                 raise EmptyCollectionError("No documents have been uploaded yet.")
 
-        query_embedding = self.embed.embed_query(query)
+        query_embedding = (
+            self._embed_fn(query)
+            if self._embed_fn is not None
+            else embed_texts([query], mode="query")[0]
+        )
         res = client.rpc(
             "match_chunks",
             {

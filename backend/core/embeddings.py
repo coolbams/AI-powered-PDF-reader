@@ -1,77 +1,9 @@
-import os
-import threading
-from pathlib import Path
-from dotenv import load_dotenv
-from sentence_transformers import SentenceTransformer
-
 from .filenames import ensure_pdf_filename, strip_pdf_suffix
+from .inference_client import embed_texts
 from .supabase_service import get_supabase_client
 
-load_dotenv()
-
-BASE_DIR = Path(__file__).resolve().parent.parent
-
-EMBEDDINGS_MODEL_PATH = BASE_DIR / "Embedding_Model"
-EMBEDDINGS_MODEL_PATH.mkdir(parents=True, exist_ok=True)
-
-DEFAULT_EMBEDDING_MODEL = "BAAI/bge-small-en-v1.5"
 UPSERT_BATCH_SIZE = 100
 EXISTING_IDS_PAGE_SIZE = 1000
-
-_embed_model = None
-_embed_model_lock = threading.Lock()
-
-
-def get_configured_embedding_model_name() -> str:
-    """Returns the configured embedding model name from the environment."""
-    return os.getenv("EMBEDDING_MODEL") or DEFAULT_EMBEDDING_MODEL
-
-
-def get_embed_model() -> "EmbeddingModel":
-    """Returns the cached EmbeddingModel instance, instantiating it on first call."""
-    global _embed_model
-    if _embed_model is None:
-        with _embed_model_lock:
-            if _embed_model is None:
-                _embed_model = EmbeddingModel()
-    return _embed_model
-
-
-class EmbeddingModel:
-    """Wraps a SentenceTransformer model to embed documents and queries with model-specific prefixes."""
-
-    def __init__(self, model_name=None, cache_folder=str(EMBEDDINGS_MODEL_PATH)):
-        """Loads the SentenceTransformer model from the local cache folder."""
-        resolved_model = model_name or get_configured_embedding_model_name()
-        self.model_name = resolved_model
-        self.model = SentenceTransformer(
-            resolved_model,
-            local_files_only=False,
-            trust_remote_code=False,
-            cache_folder=cache_folder,
-        )
-
-    def _prefixes(self) -> tuple[str, str]:
-        lowered = self.model_name.lower()
-        if "bge-" in lowered:
-            return "", "Represent this sentence for searching relevant passages: "
-        return "", ""
-
-    def embed_documents(self, texts):
-        """Encodes document chunks into normalized vector embeddings."""
-        doc_prefix, _ = self._prefixes()
-        inputs = [f"{doc_prefix}{t}" for t in texts] if doc_prefix else list(texts)
-        return self.model.encode(
-            inputs,
-            show_progress_bar=True,
-            normalize_embeddings=True,
-        ).tolist()
-
-    def embed_query(self, query):
-        """Encodes a search query into a normalized vector embedding."""
-        _, query_prefix = self._prefixes()
-        prefixed = f"{query_prefix}{query}" if query_prefix else query
-        return self.model.encode([prefixed], normalize_embeddings=True).tolist()[0]
 
 
 def generate_ids(chunks, doc_name, user_id: str | None = None):
@@ -116,7 +48,7 @@ def _fetch_existing_chunk_ids(client, doc_name: str, user_id: str) -> set[str]:
 
 
 def embed(chunks: list[dict], filename: str, user_id: str) -> None:
-    """Generates embeddings for chunks and stores them in Supabase pgvector for user_id."""
+    """Generates embeddings via the inference service and stores them in Supabase pgvector."""
     try:
         if not chunks:
             return
@@ -124,10 +56,9 @@ def embed(chunks: list[dict], filename: str, user_id: str) -> None:
         stem = strip_pdf_suffix(filename)
         document_filename = ensure_pdf_filename(filename)
 
-        embeder = get_embed_model()
         texts = [chunk["text"] for chunk in chunks]
         ids = generate_ids(chunks, stem, user_id=user_id)
-        embeddings = embeder.embed_documents(texts)
+        embeddings = embed_texts(texts, mode="document")
 
         client = get_supabase_client()
         existing_ids = _fetch_existing_chunk_ids(client, stem, user_id)

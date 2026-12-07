@@ -27,13 +27,12 @@ class TestRetrieval(unittest.TestCase):
         )
         mock_get_client.return_value = mock_client
 
-        mock_embed = MagicMock()
-        mock_embed.embed_query.return_value = [0.5, 0.5]
+        mock_embed = MagicMock(return_value=[0.5, 0.5])
 
-        retrieval = Retrieval(embed_model=mock_embed)
+        retrieval = Retrieval(embed_fn=mock_embed)
         results = retrieval.search("What is this?", user_id="user-123", top_k=10, doc_name="sample.pdf")
 
-        mock_embed.embed_query.assert_called_once_with("What is this?")
+        mock_embed.assert_called_once_with("What is this?")
         mock_client.rpc.assert_called_once_with(
             "match_chunks",
             {
@@ -49,6 +48,24 @@ class TestRetrieval(unittest.TestCase):
         self.assertEqual(results[0]["metadata"], {"page_number": 2, "doc_name": "sample"})
         self.assertAlmostEqual(results[0]["distance"], 0.13)
 
+    @patch("core.retrieval.embed_texts", return_value=[[0.25, 0.75]])
+    @patch("core.retrieval.get_supabase_client")
+    def test_search_uses_remote_inference_client_by_default(self, mock_get_client, mock_embed_texts):
+        mock_client = MagicMock()
+        mock_table = MagicMock()
+        mock_client.table.return_value = mock_table
+        mock_table.select.return_value.eq.return_value.limit.return_value.execute.return_value = (
+            MagicMock(data=[{"id": "c1"}])
+        )
+        mock_client.rpc.return_value.execute.return_value = MagicMock(data=[])
+        mock_get_client.return_value = mock_client
+
+        retrieval = Retrieval()
+        retrieval.search("remote query", user_id="user-123")
+
+        mock_embed_texts.assert_called_once_with(["remote query"], mode="query")
+        self.assertEqual(mock_client.rpc.call_args[0][1]["query_embedding"], [0.25, 0.75])
+
     @patch("core.retrieval.get_supabase_client")
     def test_search_raises_empty_collection_without_embedding(self, mock_get_client):
         mock_client = MagicMock()
@@ -61,12 +78,12 @@ class TestRetrieval(unittest.TestCase):
         mock_get_client.return_value = mock_client
 
         mock_embed = MagicMock()
-        retrieval = Retrieval(embed_model=mock_embed)
+        retrieval = Retrieval(embed_fn=mock_embed)
 
         with self.assertRaises(EmptyCollectionError):
             retrieval.search("anything", user_id="user-123", doc_name="missing")
 
-        mock_embed.embed_query.assert_not_called()
+        mock_embed.assert_not_called()
 
     @patch("core.retrieval.get_supabase_client")
     def test_search_raises_document_not_found_when_other_docs_exist(self, mock_get_client):
@@ -82,12 +99,12 @@ class TestRetrieval(unittest.TestCase):
         mock_get_client.return_value = mock_client
 
         mock_embed = MagicMock()
-        retrieval = Retrieval(embed_model=mock_embed)
+        retrieval = Retrieval(embed_fn=mock_embed)
 
         with self.assertRaises(DocumentNotFoundError):
             retrieval.search("anything", user_id="user-123", doc_name="missing")
 
-        mock_embed.embed_query.assert_not_called()
+        mock_embed.assert_not_called()
 
     @patch("core.retrieval.get_supabase_client")
     def test_search_preserves_dots_in_doc_name(self, mock_get_client):
@@ -101,10 +118,9 @@ class TestRetrieval(unittest.TestCase):
             mock_client.rpc.return_value.execute.return_value = MagicMock(data=[])
             mock_get_client.return_value = mock_client
 
-            mock_embed = MagicMock()
-            mock_embed.embed_query.return_value = [0.1, 0.2]
+            mock_embed = MagicMock(return_value=[0.1, 0.2])
 
-            retrieval = Retrieval(embed_model=mock_embed)
+            retrieval = Retrieval(embed_fn=mock_embed)
             retrieval.search("query", user_id="user-123", doc_name=raw_name)
 
             mock_table.select.return_value.eq.assert_called_with("user_id", "user-123")

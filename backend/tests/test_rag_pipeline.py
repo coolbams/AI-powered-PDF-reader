@@ -26,11 +26,12 @@ class TestChunker(unittest.TestCase):
 
 
 class TestReranker(unittest.TestCase):
-    @patch("core.reranker.get_reranker_model")
-    def test_rerank_sorts_descending_and_respects_top_k(self, mock_get_model):
-        mock_model = MagicMock()
-        mock_model.predict.return_value = [0.1, 0.9, 0.5]
-        mock_get_model.return_value = mock_model
+    @patch("core.reranker.rerank_texts")
+    def test_rerank_sorts_descending_and_respects_top_k(self, mock_rerank_texts):
+        mock_rerank_texts.return_value = [
+            {"index": 1, "score": 0.9},
+            {"index": 2, "score": 0.5},
+        ]
 
         chunks = [
             {"text": "low", "metadata": {"page_number": 1}},
@@ -39,8 +40,8 @@ class TestReranker(unittest.TestCase):
         ]
         top = rerank("my question", chunks, top_k=2)
 
-        mock_model.predict.assert_called_once_with(
-            [("my question", "low"), ("my question", "high"), ("my question", "mid")]
+        mock_rerank_texts.assert_called_once_with(
+            "my question", ["low", "high", "mid"], top_k=2
         )
         self.assertEqual([c["text"] for c in top], ["high", "mid"])
         self.assertAlmostEqual(top[0]["rerank_score"], 0.9)
