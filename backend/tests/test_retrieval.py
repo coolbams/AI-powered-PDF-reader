@@ -11,7 +11,7 @@ class TestRetrieval(unittest.TestCase):
         mock_client = MagicMock()
         mock_table = MagicMock()
         mock_client.table.return_value = mock_table
-        mock_table.select.return_value.eq.return_value.limit.return_value.execute.return_value = (
+        mock_table.select.return_value.eq.return_value.eq.return_value.limit.return_value.execute.return_value = (
             MagicMock(data=[{"id": "sample_page1_chunk0"}])
         )
         mock_client.rpc.return_value.execute.return_value = MagicMock(
@@ -31,13 +31,14 @@ class TestRetrieval(unittest.TestCase):
         mock_embed.embed_query.return_value = [0.5, 0.5]
 
         retrieval = Retrieval(embed_model=mock_embed)
-        results = retrieval.search("What is this?", top_k=10, doc_name="sample.pdf")
+        results = retrieval.search("What is this?", user_id="user-123", top_k=10, doc_name="sample.pdf")
 
         mock_embed.embed_query.assert_called_once_with("What is this?")
         mock_client.rpc.assert_called_once_with(
             "match_chunks",
             {
                 "query_embedding": [0.5, 0.5],
+                "filter_user_id": "user-123",
                 "match_count": 10,
                 "filter_doc_name": "sample",
             },
@@ -53,17 +54,17 @@ class TestRetrieval(unittest.TestCase):
         mock_client = MagicMock()
         mock_table = MagicMock()
         mock_client.table.return_value = mock_table
-        mock_table.select.return_value.eq.return_value.limit.return_value.execute.return_value = (
+        mock_table.select.return_value.eq.return_value.eq.return_value.limit.return_value.execute.return_value = (
             MagicMock(data=[])
         )
-        mock_table.select.return_value.limit.return_value.execute.return_value = MagicMock(data=[])
+        mock_table.select.return_value.eq.return_value.limit.return_value.execute.return_value = MagicMock(data=[])
         mock_get_client.return_value = mock_client
 
         mock_embed = MagicMock()
         retrieval = Retrieval(embed_model=mock_embed)
 
         with self.assertRaises(EmptyCollectionError):
-            retrieval.search("anything", doc_name="missing")
+            retrieval.search("anything", user_id="user-123", doc_name="missing")
 
         mock_embed.embed_query.assert_not_called()
 
@@ -72,10 +73,10 @@ class TestRetrieval(unittest.TestCase):
         mock_client = MagicMock()
         mock_table = MagicMock()
         mock_client.table.return_value = mock_table
-        mock_table.select.return_value.eq.return_value.limit.return_value.execute.return_value = (
+        mock_table.select.return_value.eq.return_value.eq.return_value.limit.return_value.execute.return_value = (
             MagicMock(data=[])
         )
-        mock_table.select.return_value.limit.return_value.execute.return_value = MagicMock(
+        mock_table.select.return_value.eq.return_value.limit.return_value.execute.return_value = MagicMock(
             data=[{"id": "other_page1_chunk0"}]
         )
         mock_get_client.return_value = mock_client
@@ -84,7 +85,7 @@ class TestRetrieval(unittest.TestCase):
         retrieval = Retrieval(embed_model=mock_embed)
 
         with self.assertRaises(DocumentNotFoundError):
-            retrieval.search("anything", doc_name="missing")
+            retrieval.search("anything", user_id="user-123", doc_name="missing")
 
         mock_embed.embed_query.assert_not_called()
 
@@ -94,7 +95,7 @@ class TestRetrieval(unittest.TestCase):
             mock_client = MagicMock()
             mock_table = MagicMock()
             mock_client.table.return_value = mock_table
-            mock_table.select.return_value.eq.return_value.limit.return_value.execute.return_value = (
+            mock_table.select.return_value.eq.return_value.eq.return_value.limit.return_value.execute.return_value = (
                 MagicMock(data=[{"id": "c1"}])
             )
             mock_client.rpc.return_value.execute.return_value = MagicMock(data=[])
@@ -104,9 +105,10 @@ class TestRetrieval(unittest.TestCase):
             mock_embed.embed_query.return_value = [0.1, 0.2]
 
             retrieval = Retrieval(embed_model=mock_embed)
-            retrieval.search("query", doc_name=raw_name)
+            retrieval.search("query", user_id="user-123", doc_name=raw_name)
 
-            mock_table.select.return_value.eq.assert_called_with("doc_name", "Chapter 2.1 Notes")
+            mock_table.select.return_value.eq.assert_called_with("user_id", "user-123")
+            mock_table.select.return_value.eq.return_value.eq.assert_called_with("doc_name", "Chapter 2.1 Notes")
             self.assertEqual(mock_client.rpc.call_args[0][1]["filter_doc_name"], "Chapter 2.1 Notes")
 
 

@@ -5,7 +5,7 @@ import os
 from typing import Literal
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi import Depends, FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, field_validator
@@ -14,8 +14,10 @@ from applog.middleware import RequestLoggingMiddleware
 
 try:
     from core import orchestrator
+    from core.auth import get_current_user
     from core.doc_selector import set_document
     from core.filenames import reject_path_traversal, strip_pdf_suffix
+    from core.rate_limit import rate_limiter
     from core.supabase_service import (
         delete_document_record,
         download_bytes,
@@ -23,8 +25,10 @@ try:
     )
 except ImportError:
     from backend.core import orchestrator
+    from backend.core.auth import get_current_user
     from backend.core.doc_selector import set_document
     from backend.core.filenames import reject_path_traversal, strip_pdf_suffix
+    from backend.core.rate_limit import rate_limiter
     from backend.core.supabase_service import (
         delete_document_record,
         download_bytes,
@@ -67,6 +71,7 @@ app.add_middleware(
     allow_credentials="*" not in allowed_origins,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["Retry-After"],
 )
 
 
@@ -77,46 +82,53 @@ def home():
 
 
 @app.post("/upload")
-async def upload(file: UploadFile = File(...)):
+async def upload(file: UploadFile = File(...), user_id: str = Depends(get_current_user)):
     """Streams the uploaded PDF to a temp directory, parses/embeds it, and uploads to Supabase."""
-    pdf_path, filename, file_size = await orchestrator.save(file)
-    return await asyncio.to_thread(orchestrator.process, pdf_path, filename, file_size)
+    rate_limiter.reserve_upload(user_id)
+    succeeded = False
+    try:
+        pdf_path, filename, file_size = await orchestrator.save(file)
+        result = await asyncio.to_thread(orchestrator.process, pdf_path, filename, file_size, user_id)
+        succeeded = True
+        return result
+    finally:
+        rate_limiter.finish_upload(user_id, succeeded=succeeded)
 
 
 @app.post("/ask/stream")
-async def query_stream(body: AskRequest):
+async def query_stream(body: AskRequest, user_id: str = Depends(get_current_user)):
     """Streams LLM tokens and sources back to the client using Server-Sent Events."""
+    rate_limiter.check_chat(user_id)
     history = [msg.model_dump() for msg in body.history] if body.history is not None else None
     return StreamingResponse(
-        orchestrator.stream_query(body.query, body.doc_name, history),
+        orchestrator.stream_query(body.query, user_id, body.doc_name, history),
         media_type="text/event-stream",
     )
 
 
 @app.get("/list_files")
-def get_uploaded_files():
-    """Returns a JSON list of all PDF filenames from Supabase PostgreSQL."""
+def get_uploaded_files(user_id: str = Depends(get_current_user)):
+    """Returns a JSON list of all PDF filenames for the authenticated user."""
     try:
-        file_list = list_document_filenames()
+        file_list = list_document_filenames(user_id)
         return {"files": file_list}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
 
 @app.get("/files/{filename}")
-def get_selected_doc(filename: str):
-    """Fetches and streams the named PDF from Supabase Storage."""
-    return set_document(filename)
-
+def get_selected_doc(filename: str, user_id: str = Depends(get_current_user)):
+    """Returns a short-lived signed Supabase Storage URL for the named PDF."""
+    return set_document(filename, user_id)
 
 
 @app.delete("/files/{filename}")
-def delete_selected_doc(filename: str):
+def delete_selected_doc(filename: str, user_id: str = Depends(get_current_user)):
     """Deletes a document, its storage assets, and its cascaded pgvector chunks."""
     reject_path_traversal(filename)
 
     try:
-        deleted = delete_document_record(filename)
+        deleted = delete_document_record(filename, user_id)
     except Exception:
         logger.exception("Failed to delete document '%s'", filename)
         raise HTTPException(status_code=502, detail="Failed to delete document from storage.")
@@ -127,14 +139,13 @@ def delete_selected_doc(filename: str):
     return {"filename": filename, "status": "deleted"}
 
 
-
 @app.get("/markdown/{filename}")
-def get_extracted_markdown(filename: str):
+def get_extracted_markdown(filename: str, user_id: str = Depends(get_current_user)):
     """Returns the parsed per-page markdown list from Supabase Storage."""
     reject_path_traversal(filename)
     safe_name = strip_pdf_suffix(filename)
 
-    raw_json = download_bytes(f"extracts/{safe_name}.json")
+    raw_json = download_bytes(f"extracts/{user_id}/{safe_name}.json")
     if raw_json:
         try:
             pages = json.loads(raw_json.decode("utf-8"))

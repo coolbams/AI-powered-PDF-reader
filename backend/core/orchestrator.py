@@ -105,7 +105,7 @@ async def save(file: UploadFile) -> tuple[Path, str, int]:
         raise
 
 
-def process(pdf_path: Path, filename: str, file_size: int) -> dict:
+def process(pdf_path: Path, filename: str, file_size: int, user_id: str) -> dict:
     """
     Parses the PDF, uploads the PDF + per-page JSON extract to Supabase Storage,
     records metadata in PostgreSQL, embeds chunks into Supabase pgvector, and
@@ -126,10 +126,10 @@ def process(pdf_path: Path, filename: str, file_size: int) -> dict:
         recorded = False
         is_existing = False
         try:
-            is_existing = get_document_record(filename) is not None
+            is_existing = get_document_record(filename, user_id) is not None
             stem = strip_pdf_suffix(filename)
-            pdf_storage_path = f"pdfs/{filename}"
-            extract_storage_path = f"extracts/{stem}.json"
+            pdf_storage_path = f"pdfs/{user_id}/{filename}"
+            extract_storage_path = f"extracts/{user_id}/{stem}.json"
 
             upload_bytes(pdf_storage_path, pdf_path.read_bytes(), content_type="application/pdf")
             uploaded_paths.append(pdf_storage_path)
@@ -138,6 +138,7 @@ def process(pdf_path: Path, filename: str, file_size: int) -> dict:
             uploaded_paths.append(extract_storage_path)
 
             record_document(
+                user_id=user_id,
                 filename=filename,
                 file_path=pdf_storage_path,
                 json_extract_path=extract_storage_path,
@@ -146,14 +147,14 @@ def process(pdf_path: Path, filename: str, file_size: int) -> dict:
                 status="processed",
             )
             recorded = True
-            embed(chunks_data, filename)
+            embed(chunks_data, filename, user_id)
         except Exception as e:
             logger.exception("[Orchestrator] Supabase upload/embedding failed for '%s': %s", filename, e)
             # shortcut: re-upload overwrites storage in place; skip destructive rollback on failure until versioned keys are needed
             if not is_existing:
                 try:
                     if recorded:
-                        delete_document_record(filename)
+                        delete_document_record(filename, user_id)
                     elif uploaded_paths:
                         delete_storage_files(uploaded_paths)
                 except Exception as rollback_err:
@@ -172,10 +173,10 @@ def process(pdf_path: Path, filename: str, file_size: int) -> dict:
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
-def stream_query(request: str, doc_name: str | None = None, history: list[dict] | None = None):
+def stream_query(request: str, user_id: str, doc_name: str | None = None, history: list[dict] | None = None):
     """Performs retrieval and yields SSE events: sources, token chunks, and done."""
     try:
-        candidates = get_retrieval().search(request, doc_name=doc_name)
+        candidates = get_retrieval().search(request, user_id=user_id, doc_name=doc_name)
         chunks = rerank(request, candidates, top_k=4)
     except EmptyCollectionError:
         yield f"data: {json.dumps({'type': 'error', 'detail': 'No documents have been uploaded yet. Please upload a PDF first.'})}\n\n"

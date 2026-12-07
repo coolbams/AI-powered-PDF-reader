@@ -1,22 +1,24 @@
 -- Supabase SQL Schema for Bud PDF Reader
 -- Run this in your Supabase SQL Editor: Dashboard -> SQL Editor -> New Query
 
--- 1. Create documents tracking table
+-- 1. Create documents tracking table (scoped per authenticated user)
 CREATE TABLE IF NOT EXISTS public.documents (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    filename TEXT NOT NULL UNIQUE,
+    user_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+    filename TEXT NOT NULL,
     title TEXT,
-    file_path TEXT NOT NULL,         -- Path in Supabase bucket, e.g. "pdfs/sample.pdf"
-    json_extract_path TEXT,          -- Path in bucket, e.g. "extracts/sample.json"
+    file_path TEXT NOT NULL,         -- Path in Supabase bucket, e.g. "pdfs/<user_id>/sample.pdf"
+    json_extract_path TEXT,          -- Path in bucket, e.g. "extracts/<user_id>/sample.json"
     file_size_bytes BIGINT DEFAULT 0,
     page_count INTEGER DEFAULT 0,
     status TEXT DEFAULT 'processed', -- 'processing', 'processed', 'error'
     created_at TIMESTAMPTZ DEFAULT NOW(),
-    updated_at TIMESTAMPTZ DEFAULT NOW()
+    updated_at TIMESTAMPTZ DEFAULT NOW(),
+    UNIQUE (user_id, filename)
 );
 
--- Index for fast filename lookups
-CREATE INDEX IF NOT EXISTS idx_documents_filename ON public.documents(filename);
+-- Index for fast per-user document lookups
+CREATE INDEX IF NOT EXISTS idx_documents_user_id ON public.documents(user_id);
 
 -- 2. Create the private storage bucket 'pdf-reader' (or lock it down if it already exists)
 INSERT INTO storage.buckets (id, name, public)
@@ -36,28 +38,31 @@ CREATE EXTENSION IF NOT EXISTS vector;
 
 CREATE TABLE IF NOT EXISTS public.document_chunks (
     id TEXT PRIMARY KEY,
-    document_filename TEXT NOT NULL REFERENCES public.documents(filename) ON DELETE CASCADE,
+    user_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+    document_filename TEXT NOT NULL,
     doc_name TEXT NOT NULL,
     page_number INTEGER NOT NULL,
     chunk_index INTEGER NOT NULL,
     content TEXT NOT NULL,
     embedding VECTOR(384) NOT NULL,
-    created_at TIMESTAMPTZ DEFAULT NOW()
+    created_at TIMESTAMPTZ DEFAULT NOW(),
+    FOREIGN KEY (user_id, document_filename) REFERENCES public.documents(user_id, filename) ON DELETE CASCADE
 );
 
 ALTER TABLE public.document_chunks ENABLE ROW LEVEL SECURITY;
 
-CREATE INDEX IF NOT EXISTS idx_document_chunks_doc_name
-ON public.document_chunks(doc_name);
+CREATE INDEX IF NOT EXISTS idx_document_chunks_user_doc
+ON public.document_chunks(user_id, doc_name);
 
-CREATE INDEX IF NOT EXISTS idx_document_chunks_document_filename
-ON public.document_chunks(document_filename);
+CREATE INDEX IF NOT EXISTS idx_document_chunks_user_filename
+ON public.document_chunks(user_id, document_filename);
 
--- shortcut: exact per-doc cosine scan via idx_document_chunks_doc_name; add HNSW + iterative_scan if searching across all docs past ~50k chunks
+-- shortcut: exact per-doc cosine scan via idx_document_chunks_user_doc; add HNSW + iterative_scan if searching across all docs past ~50k chunks
 DROP INDEX IF EXISTS public.idx_document_chunks_embedding;
 
 CREATE OR REPLACE FUNCTION public.match_chunks (
     query_embedding VECTOR(384),
+    filter_user_id UUID,
     match_count INT DEFAULT 20,
     filter_doc_name TEXT DEFAULT NULL
 )
@@ -79,8 +84,8 @@ BEGIN
         dc.content,
         1 - (dc.embedding <=> query_embedding) AS similarity
     FROM public.document_chunks dc
-    WHERE filter_doc_name IS NULL
-       OR dc.doc_name = filter_doc_name
+    WHERE dc.user_id = filter_user_id
+      AND (filter_doc_name IS NULL OR dc.doc_name = filter_doc_name)
     ORDER BY dc.embedding <=> query_embedding
     LIMIT match_count;
 END;

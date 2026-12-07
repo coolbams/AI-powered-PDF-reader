@@ -61,6 +61,7 @@ const PdfPageSlot = memo(function PdfPageSlot({ pageNumber, width, defaultAspect
 export default function PdfViewer({
     activeDoc,
     fileUrl,
+    urlError = "",
     isVisible,
     scrollMode,
     pageNumber,
@@ -136,6 +137,11 @@ export default function PdfViewer({
 
     return (
         <div className={isVisible ? "w-max min-w-full" : "hidden"}>
+            {urlError ? (
+                <p className="text-sm text-red-400 my-8 text-center">{urlError}</p>
+            ) : !fileUrl ? (
+                <p className="text-sm text-gray-400 my-8 text-center">Loading PDF...</p>
+            ) : (
             <Document
                 key={activeDoc}
                 file={fileUrl}
@@ -199,6 +205,7 @@ export default function PdfViewer({
                     </div>
                 )}
             </Document>
+            )}
         </div>
     )
 }

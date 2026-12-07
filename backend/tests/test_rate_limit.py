@@ -1,0 +1,97 @@
+import unittest
+from fastapi import HTTPException
+
+from core.rate_limit import (
+    CHAT_MAX_QUESTIONS,
+    CHAT_WINDOW_SECONDS,
+    UPLOAD_COOLDOWN_SECONDS,
+    UPLOAD_MAX_COUNT,
+    UPLOAD_TIMEOUT_SECONDS,
+    UserRateLimiter,
+)
+
+
+class FakeClock:
+    def __init__(self, initial: float = 1000.0):
+        self.now = initial
+
+    def __call__(self) -> float:
+        return self.now
+
+    def advance(self, seconds: float) -> None:
+        self.now += seconds
+
+
+class TestUserRateLimiter(unittest.TestCase):
+    def test_concurrent_and_failed_uploads(self):
+        clock = FakeClock()
+        limiter = UserRateLimiter(clock=clock)
+
+        limiter.reserve_upload("user-a")
+        with self.assertRaises(HTTPException) as ctx:
+            limiter.reserve_upload("user-a")
+        self.assertEqual(ctx.exception.status_code, 429)
+
+        # Failed upload clears in-flight without consuming quota
+        limiter.finish_upload("user-a", succeeded=False)
+        limiter.reserve_upload("user-a")
+        limiter.finish_upload("user-a", succeeded=True)
+
+        # Immediate second upload hits 3-minute cooldown
+        with self.assertRaises(HTTPException) as ctx2:
+            limiter.reserve_upload("user-a")
+        self.assertEqual(ctx2.exception.status_code, 429)
+        self.assertEqual(int(ctx2.exception.headers["Retry-After"]), UPLOAD_COOLDOWN_SECONDS)
+
+    def test_upload_cap_timeout_and_reset_and_user_isolation(self):
+        clock = FakeClock()
+        limiter = UserRateLimiter(clock=clock)
+
+        for i in range(UPLOAD_MAX_COUNT):
+            limiter.reserve_upload("user-a")
+            limiter.finish_upload("user-a", succeeded=True)
+            if i < UPLOAD_MAX_COUNT - 1:
+                clock.advance(UPLOAD_COOLDOWN_SECONDS)
+
+        # 4th upload blocked for 3 hours, even after the 3-min gap
+        clock.advance(UPLOAD_COOLDOWN_SECONDS)
+        with self.assertRaises(HTTPException) as ctx:
+            limiter.reserve_upload("user-a")
+        self.assertEqual(ctx.exception.status_code, 429)
+        self.assertIn("read PDFs and ask questions", ctx.exception.detail)
+        self.assertEqual(
+            int(ctx.exception.headers["Retry-After"]),
+            UPLOAD_TIMEOUT_SECONDS - UPLOAD_COOLDOWN_SECONDS,
+        )
+
+        # Independent user is unaffected
+        limiter.reserve_upload("user-b")
+        limiter.finish_upload("user-b", succeeded=True)
+
+        # After 3 hours total from the 3rd upload, user-a resets cleanly
+        clock.advance(UPLOAD_TIMEOUT_SECONDS - UPLOAD_COOLDOWN_SECONDS)
+        limiter.reserve_upload("user-a")
+        limiter.finish_upload("user-a", succeeded=True)
+
+    def test_chat_hourly_window_limit_and_recovery(self):
+        clock = FakeClock()
+        limiter = UserRateLimiter(clock=clock)
+
+        for _ in range(CHAT_MAX_QUESTIONS):
+            limiter.check_chat("user-a")
+
+        with self.assertRaises(HTTPException) as ctx:
+            limiter.check_chat("user-a")
+        self.assertEqual(ctx.exception.status_code, 429)
+        self.assertEqual(int(ctx.exception.headers["Retry-After"]), CHAT_WINDOW_SECONDS)
+
+        # Other user unaffected
+        limiter.check_chat("user-b")
+
+        # Once oldest timestamp ages past 1 hour, another question is allowed
+        clock.advance(CHAT_WINDOW_SECONDS)
+        limiter.check_chat("user-a")
+
+
+if __name__ == "__main__":
+    unittest.main()

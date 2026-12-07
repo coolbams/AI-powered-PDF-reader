@@ -74,12 +74,13 @@ class EmbeddingModel:
         return self.model.encode([prefixed], normalize_embeddings=True).tolist()[0]
 
 
-def generate_ids(chunks, doc_name):
-    """Creates a unique string ID for each chunk using the document name, page, and chunk index."""
+def generate_ids(chunks, doc_name, user_id: str | None = None):
+    """Creates a unique string ID for each chunk scoped to user, document, page, and chunk index."""
+    prefix = f"{user_id}_" if user_id else ""
     ids = []
     for i, chunk in enumerate(chunks):
         page_number = chunk["metadata"]["page_number"]
-        chunk_id = f"{doc_name}_page{page_number}_chunk{i}"
+        chunk_id = f"{prefix}{doc_name}_page{page_number}_chunk{i}"
         ids.append(chunk_id)
     return ids
 
@@ -90,14 +91,15 @@ def _iter_batches(items: list, batch_size: int):
         yield items[start:start + batch_size]
 
 
-def _fetch_existing_chunk_ids(client, doc_name: str) -> set[str]:
-    """Fetches all existing chunk IDs for a document across PostgREST 1,000-row pages."""
+def _fetch_existing_chunk_ids(client, doc_name: str, user_id: str) -> set[str]:
+    """Fetches all existing chunk IDs for a user's document across PostgREST 1,000-row pages."""
     existing_ids: set[str] = set()
     offset = 0
     while True:
         res = (
             client.table("document_chunks")
             .select("id")
+            .eq("user_id", user_id)
             .eq("doc_name", doc_name)
             .order("id")
             .range(offset, offset + EXISTING_IDS_PAGE_SIZE - 1)
@@ -113,8 +115,8 @@ def _fetch_existing_chunk_ids(client, doc_name: str) -> set[str]:
     return existing_ids
 
 
-def embed(chunks: list[dict], filename: str) -> None:
-    """Generates embeddings for chunks and stores them in Supabase pgvector."""
+def embed(chunks: list[dict], filename: str, user_id: str) -> None:
+    """Generates embeddings for chunks and stores them in Supabase pgvector for user_id."""
     try:
         if not chunks:
             return
@@ -124,15 +126,16 @@ def embed(chunks: list[dict], filename: str) -> None:
 
         embeder = get_embed_model()
         texts = [chunk["text"] for chunk in chunks]
-        ids = generate_ids(chunks, stem)
+        ids = generate_ids(chunks, stem, user_id=user_id)
         embeddings = embeder.embed_documents(texts)
 
         client = get_supabase_client()
-        existing_ids = _fetch_existing_chunk_ids(client, stem)
+        existing_ids = _fetch_existing_chunk_ids(client, stem, user_id)
 
         rows = [
             {
                 "id": chunk_id,
+                "user_id": user_id,
                 "document_filename": document_filename,
                 "doc_name": stem,
                 "page_number": chunk["metadata"]["page_number"],
@@ -148,7 +151,7 @@ def embed(chunks: list[dict], filename: str) -> None:
 
         obsolete_ids = list(existing_ids - set(ids))
         for batch_ids in _iter_batches(obsolete_ids, UPSERT_BATCH_SIZE):
-            client.table("document_chunks").delete().in_("id", batch_ids).execute()
+            client.table("document_chunks").delete().eq("user_id", user_id).in_("id", batch_ids).execute()
 
     except Exception as e:
         print(f"Error during embedding: {e}")

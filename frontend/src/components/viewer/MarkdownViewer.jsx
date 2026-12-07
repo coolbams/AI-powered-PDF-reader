@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react"
 import { marked } from "marked"
 import DOMPurify from "dompurify"
-import { API_BASE_URL } from "../../config"
+import { authFetch } from "../../lib/supabase"
 
 export default function MarkdownViewer({
     activeDoc,
@@ -30,7 +30,7 @@ export default function MarkdownViewer({
 
         const controller = new AbortController()
         setMarkdownLoading(true)
-        fetch(`${API_BASE_URL}/markdown/${encodeURIComponent(activeDoc)}`, {
+        authFetch(`/markdown/${encodeURIComponent(activeDoc)}`, {
             signal: controller.signal,
         })
             .then((res) => {

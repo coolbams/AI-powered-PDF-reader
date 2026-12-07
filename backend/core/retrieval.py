@@ -22,8 +22,8 @@ class Retrieval:
             self._embed_model = get_embed_model()
         return self._embed_model
 
-    def search(self, query: str, top_k: int = 20, doc_name: str | None = None) -> list[dict]:
-        """Embeds the query and returns the top-k most relevant chunks from Supabase pgvector.
+    def search(self, query: str, user_id: str, top_k: int = 20, doc_name: str | None = None) -> list[dict]:
+        """Embeds the query and returns the top-k most relevant chunks from Supabase pgvector for user_id.
         If doc_name is provided, filters results to that document only."""
         client = get_supabase_client()
         normalized_doc = strip_pdf_suffix(doc_name) if doc_name else None
@@ -32,17 +32,30 @@ class Retrieval:
             doc_check = (
                 client.table("document_chunks")
                 .select("id")
+                .eq("user_id", user_id)
                 .eq("doc_name", normalized_doc)
                 .limit(1)
                 .execute()
             )
             if not doc_check.data:
-                any_check = client.table("document_chunks").select("id").limit(1).execute()
+                any_check = (
+                    client.table("document_chunks")
+                    .select("id")
+                    .eq("user_id", user_id)
+                    .limit(1)
+                    .execute()
+                )
                 if not any_check.data:
                     raise EmptyCollectionError("No documents have been uploaded yet.")
                 raise DocumentNotFoundError(f"Document '{doc_name}' not found in the collection.")
         else:
-            any_check = client.table("document_chunks").select("id").limit(1).execute()
+            any_check = (
+                client.table("document_chunks")
+                .select("id")
+                .eq("user_id", user_id)
+                .limit(1)
+                .execute()
+            )
             if not any_check.data:
                 raise EmptyCollectionError("No documents have been uploaded yet.")
 
@@ -51,6 +64,7 @@ class Retrieval:
             "match_chunks",
             {
                 "query_embedding": query_embedding,
+                "filter_user_id": user_id,
                 "match_count": top_k,
                 "filter_doc_name": normalized_doc,
             },

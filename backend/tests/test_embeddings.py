@@ -20,9 +20,9 @@ def _mock_supabase_with_existing(existing_ids=None):
     existing_rows = [{"id": cid} for cid in (existing_ids or [])]
     mock_select_res = MagicMock()
     mock_select_res.data = existing_rows
-    mock_table.select.return_value.eq.return_value.order.return_value.range.return_value.execute.return_value = mock_select_res
+    mock_table.select.return_value.eq.return_value.eq.return_value.order.return_value.range.return_value.execute.return_value = mock_select_res
     mock_table.upsert.return_value.execute.return_value = MagicMock(data=[])
-    mock_table.delete.return_value.in_.return_value.execute.return_value = MagicMock(data=[])
+    mock_table.delete.return_value.eq.return_value.in_.return_value.execute.return_value = MagicMock(data=[])
     return mock_client, mock_table
 
 
@@ -38,8 +38,8 @@ class TestEmbeddings(unittest.TestCase):
             {"metadata": {"page_number": 1}},
             {"metadata": {"page_number": 2}},
         ]
-        ids = generate_ids(chunks, "docA")
-        self.assertEqual(ids, ["docA_page1_chunk0", "docA_page2_chunk1"])
+        ids = generate_ids(chunks, "docA", user_id="user-123")
+        self.assertEqual(ids, ["user-123_docA_page1_chunk0", "user-123_docA_page2_chunk1"])
 
     def test_model_name_reads_from_env_and_defaults_to_bge(self):
         with patch.dict(os.environ, {"EMBEDDING_MODEL": "custom/embed-model"}):
@@ -89,7 +89,7 @@ class TestEmbeddings(unittest.TestCase):
             {"text": "Hello world", "metadata": {"page_number": 1}}
         ]
 
-        embed(sample_chunks, "test_doc")
+        embed(sample_chunks, "test_doc", user_id="user-123")
 
         mock_get_model.assert_called_once()
         mock_embeder.embed_documents.assert_called_once_with(["Hello world"])
@@ -101,7 +101,8 @@ class TestEmbeddings(unittest.TestCase):
             rows[0],
             [
                 {
-                    "id": "test_doc_page1_chunk0",
+                    "id": "user-123_test_doc_page1_chunk0",
+                    "user_id": "user-123",
                     "document_filename": "test_doc.pdf",
                     "doc_name": "test_doc",
                     "page_number": 1,
@@ -115,7 +116,7 @@ class TestEmbeddings(unittest.TestCase):
     @patch("core.embeddings.get_supabase_client")
     @patch("core.embeddings.get_embed_model")
     def test_embed_empty_chunks(self, mock_get_model, mock_get_client):
-        embed([], "empty_doc")
+        embed([], "empty_doc", user_id="user-123")
         mock_get_model.assert_not_called()
         mock_get_client.assert_not_called()
 
@@ -128,10 +129,10 @@ class TestEmbeddings(unittest.TestCase):
 
         mock_client, mock_table = _mock_supabase_with_existing(
             [
-                "sample_page1_chunk0",
-                "sample_page1_chunk1",
-                "sample_page2_chunk2",
-                "sample_page2_chunk3",
+                "user-123_sample_page1_chunk0",
+                "user-123_sample_page1_chunk1",
+                "user-123_sample_page2_chunk2",
+                "user-123_sample_page2_chunk3",
             ]
         )
         mock_get_client.return_value = mock_client
@@ -141,15 +142,16 @@ class TestEmbeddings(unittest.TestCase):
             {"text": "Page 1 line 2", "metadata": {"page_number": 1}},
         ]
 
-        embed(shorter_chunks, "sample")
+        embed(shorter_chunks, "sample", user_id="user-123")
 
         mock_table.upsert.assert_called_once()
-        mock_table.delete.return_value.in_.assert_called_once()
-        col_name, deleted_ids = mock_table.delete.return_value.in_.call_args[0]
+        mock_table.delete.return_value.eq.assert_called_with("user_id", "user-123")
+        mock_table.delete.return_value.eq.return_value.in_.assert_called_once()
+        col_name, deleted_ids = mock_table.delete.return_value.eq.return_value.in_.call_args[0]
         self.assertEqual(col_name, "id")
         self.assertEqual(
             sorted(deleted_ids),
-            sorted(["sample_page2_chunk2", "sample_page2_chunk3"]),
+            sorted(["user-123_sample_page2_chunk2", "user-123_sample_page2_chunk3"]),
         )
 
     @patch("core.embeddings.get_supabase_client")
@@ -167,7 +169,7 @@ class TestEmbeddings(unittest.TestCase):
             {"text": "Page 1 line 2", "metadata": {"page_number": 1}},
         ]
 
-        embed(chunks, "brand_new_doc")
+        embed(chunks, "brand_new_doc", user_id="user-123")
 
         mock_table.upsert.assert_called_once()
         mock_table.delete.assert_not_called()
@@ -189,7 +191,7 @@ class TestEmbeddings(unittest.TestCase):
             {"text": "C3", "metadata": {"page_number": 2}},
         ]
 
-        embed(chunks, "batch_doc")
+        embed(chunks, "batch_doc", user_id="user-123")
         self.assertEqual(mock_table.upsert.call_count, 2)
 
     @patch("core.embeddings.get_supabase_client")
@@ -202,7 +204,7 @@ class TestEmbeddings(unittest.TestCase):
         mock_client, mock_table = _mock_supabase_with_existing([])
         mock_get_client.return_value = mock_client
 
-        embed([{"text": "Note", "metadata": {"page_number": 1}}], "Dr. Smith")
+        embed([{"text": "Note", "metadata": {"page_number": 1}}], "Dr. Smith", user_id="user-123")
         upserted_row = mock_table.upsert.call_args[0][0][0]
         self.assertEqual(upserted_row["doc_name"], "Dr. Smith")
         self.assertEqual(upserted_row["document_filename"], "Dr. Smith.pdf")
@@ -218,22 +220,22 @@ class TestEmbeddings(unittest.TestCase):
         mock_client = MagicMock()
         mock_table = MagicMock()
         mock_client.table.return_value = mock_table
-        mock_table.select.return_value.eq.return_value.order.return_value.range.return_value.execute.side_effect = [
-            MagicMock(data=[{"id": "big_doc_page1_chunk0"}, {"id": "big_doc_page2_chunk1"}]),
-            MagicMock(data=[{"id": "big_doc_page3_chunk2"}]),
+        mock_table.select.return_value.eq.return_value.eq.return_value.order.return_value.range.return_value.execute.side_effect = [
+            MagicMock(data=[{"id": "user-123_big_doc_page1_chunk0"}, {"id": "user-123_big_doc_page2_chunk1"}]),
+            MagicMock(data=[{"id": "user-123_big_doc_page3_chunk2"}]),
         ]
         mock_table.upsert.return_value.execute.return_value = MagicMock(data=[])
-        mock_table.delete.return_value.in_.return_value.execute.return_value = MagicMock(data=[])
+        mock_table.delete.return_value.eq.return_value.in_.return_value.execute.return_value = MagicMock(data=[])
         mock_get_client.return_value = mock_client
 
-        embed([{"text": "Only chunk", "metadata": {"page_number": 1}}], "big_doc")
+        embed([{"text": "Only chunk", "metadata": {"page_number": 1}}], "big_doc", user_id="user-123")
 
-        mock_table.select.return_value.eq.return_value.order.assert_called_with("id")
-        range_calls = mock_table.select.return_value.eq.return_value.order.return_value.range.call_args_list
+        mock_table.select.return_value.eq.return_value.eq.return_value.order.assert_called_with("id")
+        range_calls = mock_table.select.return_value.eq.return_value.eq.return_value.order.return_value.range.call_args_list
         self.assertEqual(range_calls[0][0], (0, 1))
         self.assertEqual(range_calls[1][0], (2, 3))
-        _, deleted_ids = mock_table.delete.return_value.in_.call_args[0]
-        self.assertEqual(sorted(deleted_ids), ["big_doc_page2_chunk1", "big_doc_page3_chunk2"])
+        _, deleted_ids = mock_table.delete.return_value.eq.return_value.in_.call_args[0]
+        self.assertEqual(sorted(deleted_ids), ["user-123_big_doc_page2_chunk1", "user-123_big_doc_page3_chunk2"])
 
 
 if __name__ == "__main__":

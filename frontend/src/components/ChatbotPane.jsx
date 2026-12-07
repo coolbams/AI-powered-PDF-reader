@@ -3,7 +3,7 @@ import { AlertCircle, Bot, Send, UserRound, FileText, PanelRight } from "lucide-
 import { Button } from "@base-ui/react/button"
 import { marked } from "marked"
 import DOMPurify from "dompurify"
-import { API_BASE_URL } from "../config"
+import { authFetch } from "../lib/supabase"
 import { readSseStream } from "../lib/sse"
 
 const ChatMessage = memo(function ChatMessage({ message, isStreaming, onJumpToPage }) {
@@ -132,7 +132,7 @@ export default function ChatbotPane({ activeDoc, onJumpToPage, isCollapsed = fal
         setIsLoading(true)
         let receivedTokens = false
         try {
-            const response = await fetch(`${API_BASE_URL}/ask/stream`, {
+            const response = await authFetch("/ask/stream", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({ query, doc_name: activeDoc, history }),
@@ -140,7 +140,14 @@ export default function ChatbotPane({ activeDoc, onJumpToPage, isCollapsed = fal
             })
 
             if (!response.ok) {
-                throw new Error("Failed to connect to the streaming server.")
+                let message = "Failed to connect to the streaming server."
+                try {
+                    const errData = await response.json()
+                    if (errData?.detail) message = errData.detail
+                } catch {
+                    // ignore non-JSON error bodies
+                }
+                throw new Error(message)
             }
 
             await readSseStream(response.body.getReader(), {

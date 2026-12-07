@@ -67,7 +67,7 @@ class TestStreamQueryPipeline(unittest.TestCase):
         ]
         mock_rerank.return_value = [{"text": "ctx", "metadata": {"page_number": 4}}]
 
-        events = [json.loads(line.removeprefix("data: ").strip()) for line in stream_query("q", doc_name="doc")]
+        events = [json.loads(line.removeprefix("data: ").strip()) for line in stream_query("q", user_id="user-123", doc_name="doc")]
         self.assertEqual(
             events,
             [
@@ -81,19 +81,19 @@ class TestStreamQueryPipeline(unittest.TestCase):
     @patch("core.orchestrator.get_retrieval")
     def test_stream_query_emits_error_on_empty_collection_or_missing_doc(self, mock_get_retrieval):
         mock_get_retrieval.return_value.search.side_effect = EmptyCollectionError("empty")
-        events = [json.loads(line.removeprefix("data: ").strip()) for line in stream_query("q")]
+        events = [json.loads(line.removeprefix("data: ").strip()) for line in stream_query("q", user_id="user-123")]
         self.assertEqual(events[0]["type"], "error")
         self.assertIn("No documents", events[0]["detail"])
 
         mock_get_retrieval.return_value.search.side_effect = DocumentNotFoundError("Missing book")
-        events2 = [json.loads(line.removeprefix("data: ").strip()) for line in stream_query("q", doc_name="x")]
+        events2 = [json.loads(line.removeprefix("data: ").strip()) for line in stream_query("q", user_id="user-123", doc_name="x")]
         self.assertEqual(events2, [{"type": "error", "detail": "Missing book"}])
 
     @patch("core.orchestrator.rerank", return_value=[])
     @patch("core.orchestrator.get_retrieval")
     def test_stream_query_emits_error_when_rerank_returns_empty(self, mock_get_retrieval, mock_rerank):
         mock_get_retrieval.return_value.search.return_value = []
-        events = [json.loads(line.removeprefix("data: ").strip()) for line in stream_query("q")]
+        events = [json.loads(line.removeprefix("data: ").strip()) for line in stream_query("q", user_id="user-123")]
         self.assertEqual(events, [{"type": "error", "detail": "No relevant content found in the documents."}])
 
     @patch("core.orchestrator.stream_response")
@@ -108,7 +108,7 @@ class TestStreamQueryPipeline(unittest.TestCase):
         mock_rerank.return_value = [{"text": "ctx", "metadata": {"page_number": 2}}]
         mock_stream.side_effect = failing_stream
 
-        events = [json.loads(line.removeprefix("data: ").strip()) for line in stream_query("q")]
+        events = [json.loads(line.removeprefix("data: ").strip()) for line in stream_query("q", user_id="user-123")]
         self.assertEqual(
             events,
             [

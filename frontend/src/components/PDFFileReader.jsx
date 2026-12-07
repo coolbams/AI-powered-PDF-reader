@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 import { FileText } from "lucide-react"
-import { API_BASE_URL } from "../config"
+import { authFetch } from "../lib/supabase"
 import { resolveCitationJump, shouldIgnoreViewerKey } from "../lib/viewerUtils"
 import ViewerToolbar from "./viewer/ViewerToolbar"
 import PdfViewer from "./viewer/PdfViewer"
@@ -15,6 +15,8 @@ export default function PDFFilereader({ activeDoc, targetPage }) {
     const [pageWidth, setPageWidth] = useState(0)
     const [scale, setScale] = useState(1.0)
     const [markdownState, setMarkdownState] = useState({ loading: false, pageCount: 0 })
+    const [pdfUrl, setPdfUrl] = useState(null)
+    const [pdfUrlError, setPdfUrlError] = useState("")
 
     const viewerRef = useRef(null)
     const isProgrammaticScroll = useRef(false)
@@ -72,10 +74,45 @@ export default function PDFFilereader({ activeDoc, targetPage }) {
         setScale(1.0)
         setNumPages(0)
         setMarkdownState({ loading: false, pageCount: 0 })
+        setPdfUrl(null)
+        setPdfUrlError("")
         if (viewerRef.current) {
             viewerRef.current.scrollTop = 0
             viewerRef.current.scrollLeft = 0
         }
+    }, [activeDoc])
+
+    // Fetch a short-lived signed URL for the selected PDF
+    useEffect(() => {
+        if (!activeDoc) return
+        const controller = new AbortController()
+        authFetch(`/files/${encodeURIComponent(activeDoc)}`, { signal: controller.signal })
+            .then(async (res) => {
+                if (!res.ok) {
+                    let message = "Could not load this PDF."
+                    try {
+                        const errData = await res.json()
+                        if (errData?.detail) message = errData.detail
+                    } catch {
+                        // ignore non-JSON error bodies
+                    }
+                    throw new Error(message)
+                }
+                return res.json()
+            })
+            .then((data) => {
+                if (!controller.signal.aborted) {
+                    setPdfUrl(data.url || null)
+                    setPdfUrlError(data.url ? "" : "Could not load this PDF.")
+                }
+            })
+            .catch((err) => {
+                if (err.name !== "AbortError" && !controller.signal.aborted) {
+                    setPdfUrl(null)
+                    setPdfUrlError(err.message || "Could not load this PDF.")
+                }
+            })
+        return () => controller.abort()
     }, [activeDoc])
 
     const handleMarkdownStateChange = useCallback(({ loading, pageCount }) => {
@@ -245,7 +282,6 @@ export default function PDFFilereader({ activeDoc, targetPage }) {
         return () => window.removeEventListener("keydown", handleKeyDown)
     }, [activeDoc, prevPage, nextPage])
 
-    const fileUrl = activeDoc ? `${API_BASE_URL}/files/${encodeURIComponent(activeDoc)}` : null
     const renderedWidth = pageWidth > 0 ? Math.floor(pageWidth * scale) : 0
     const zoomIn = () => setScale((s) => Math.min(2.0, +(s + 0.15).toFixed(2)))
     const zoomOut = () => setScale((s) => Math.max(0.6, +(s - 0.15).toFixed(2)))
@@ -278,7 +314,8 @@ export default function PDFFilereader({ activeDoc, targetPage }) {
                         {/* Keep PDF Document mounted across PDF <-> Markdown toggles to avoid re-fetching */}
                         <PdfViewer
                             activeDoc={activeDoc}
-                            fileUrl={fileUrl}
+                            fileUrl={pdfUrl}
+                            urlError={pdfUrlError}
                             isVisible={viewMode === "pdf"}
                             scrollMode={scrollMode}
                             pageNumber={pageNumber}
