@@ -9,7 +9,9 @@ from fastapi.testclient import TestClient
 from fastapi import HTTPException
 
 from app import app
+from core.auth import get_current_user
 from core.orchestrator import process, save
+from core.rate_limit import rate_limiter
 
 
 class TestUploadSave(unittest.TestCase):
@@ -87,12 +89,13 @@ class TestUploadSave(unittest.TestCase):
 
 
 class TestUploadProcess(unittest.TestCase):
+    @patch("core.orchestrator.get_document_record", return_value=None)
     @patch("core.orchestrator.embed")
     @patch("core.orchestrator.record_document")
     @patch("core.orchestrator.upload_bytes")
     @patch("core.orchestrator.parse_pdf")
     def test_process_uploads_two_files_embeds_after_record_and_cleans_temp_dir(
-        self, mock_parse, mock_upload, mock_record, mock_embed
+        self, mock_parse, mock_upload, mock_record, mock_embed, mock_get_record
     ):
         """process() uploads PDF + extracts JSON, commits DB row, embeds into pgvector, and deletes temp dir."""
         tmp = Path(tempfile.mkdtemp())
@@ -103,31 +106,33 @@ class TestUploadProcess(unittest.TestCase):
 
         call_order = []
         mock_record.side_effect = lambda **kw: call_order.append("record")
-        mock_embed.side_effect = lambda c, fn: call_order.append("embed")
+        mock_embed.side_effect = lambda c, fn, uid: call_order.append("embed")
 
         try:
-            result = process(pdf_path, "sample.pdf", 13)
+            result = process(pdf_path, "sample.pdf", 13, "user-123")
             self.assertEqual(result, {"filename": "sample.pdf", "page_count": 1, "status": "processed"})
             self.assertEqual(mock_upload.call_count, 2)
-            self.assertEqual(mock_upload.call_args_list[0][0][0], "pdfs/sample.pdf")
-            self.assertEqual(mock_upload.call_args_list[1][0][0], "extracts/sample.json")
+            self.assertEqual(mock_upload.call_args_list[0][0][0], "pdfs/user-123/sample.pdf")
+            self.assertEqual(mock_upload.call_args_list[1][0][0], "extracts/user-123/sample.json")
             mock_record.assert_called_once_with(
+                user_id="user-123",
                 filename="sample.pdf",
-                file_path="pdfs/sample.pdf",
-                json_extract_path="extracts/sample.json",
+                file_path="pdfs/user-123/sample.pdf",
+                json_extract_path="extracts/user-123/sample.json",
                 file_size_bytes=13,
                 page_count=1,
                 status="processed",
             )
-            mock_embed.assert_called_once_with(chunks, "sample.pdf")
+            mock_embed.assert_called_once_with(chunks, "sample.pdf", "user-123")
             self.assertEqual(call_order, ["record", "embed"])
             self.assertFalse(tmp.exists())
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
+    @patch("core.orchestrator.get_document_record", return_value=None)
     @patch("core.orchestrator.upload_bytes", side_effect=ConnectionError("Network down"))
     @patch("core.orchestrator.parse_pdf", return_value=([{"page_number": 1, "text": "Hello"}], [], 1))
-    def test_process_cleans_temp_dir_on_upload_failure(self, mock_parse, mock_upload):
+    def test_process_cleans_temp_dir_on_upload_failure(self, mock_parse, mock_upload, mock_get_record):
         """process() raises 502 and still deletes temp dir if Supabase upload fails."""
         tmp = Path(tempfile.mkdtemp())
         pdf_path = tmp / "sample.pdf"
@@ -135,19 +140,20 @@ class TestUploadProcess(unittest.TestCase):
 
         try:
             with self.assertRaises(HTTPException) as ctx:
-                process(pdf_path, "sample.pdf", 13)
+                process(pdf_path, "sample.pdf", 13, "user-123")
             self.assertEqual(ctx.exception.status_code, 502)
             self.assertFalse(tmp.exists())
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
+    @patch("core.orchestrator.get_document_record", return_value=None)
     @patch("core.orchestrator.delete_document_record")
     @patch("core.orchestrator.embed", side_effect=RuntimeError("Embed failed"))
     @patch("core.orchestrator.record_document")
     @patch("core.orchestrator.upload_bytes")
     @patch("core.orchestrator.parse_pdf", return_value=([{"page_number": 1, "text": "Hello"}], [], 1))
     def test_process_rolls_back_document_record_when_embed_fails(
-        self, mock_parse, mock_upload, mock_record, mock_embed, mock_delete_record
+        self, mock_parse, mock_upload, mock_record, mock_embed, mock_delete_record, mock_get_record
     ):
         """process() deletes the DB row and storage objects if embed() fails after recording."""
         tmp = Path(tempfile.mkdtemp())
@@ -156,18 +162,19 @@ class TestUploadProcess(unittest.TestCase):
 
         try:
             with self.assertRaises(HTTPException) as ctx:
-                process(pdf_path, "sample.pdf", 13)
+                process(pdf_path, "sample.pdf", 13, "user-123")
             self.assertEqual(ctx.exception.status_code, 502)
-            mock_delete_record.assert_called_once_with("sample.pdf")
+            mock_delete_record.assert_called_once_with("sample.pdf", "user-123")
             self.assertFalse(tmp.exists())
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
+    @patch("core.orchestrator.get_document_record", return_value=None)
     @patch("core.orchestrator.delete_storage_files")
     @patch("core.orchestrator.upload_bytes", side_effect=[None, ConnectionError("JSON upload failed")])
     @patch("core.orchestrator.parse_pdf", return_value=([{"page_number": 1, "text": "Hello"}], [], 1))
     def test_process_rolls_back_uploaded_files_when_second_upload_fails(
-        self, mock_parse, mock_upload, mock_delete_files
+        self, mock_parse, mock_upload, mock_delete_files, mock_get_record
     ):
         """process() removes partial storage uploads if failure happens before record_document()."""
         tmp = Path(tempfile.mkdtemp())
@@ -176,9 +183,34 @@ class TestUploadProcess(unittest.TestCase):
 
         try:
             with self.assertRaises(HTTPException) as ctx:
-                process(pdf_path, "sample.pdf", 13)
+                process(pdf_path, "sample.pdf", 13, "user-123")
             self.assertEqual(ctx.exception.status_code, 502)
-            mock_delete_files.assert_called_once_with(["pdfs/sample.pdf"])
+            mock_delete_files.assert_called_once_with(["pdfs/user-123/sample.pdf"])
+            self.assertFalse(tmp.exists())
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    @patch("core.orchestrator.delete_storage_files")
+    @patch("core.orchestrator.delete_document_record")
+    @patch("core.orchestrator.embed", side_effect=RuntimeError("Embed failed"))
+    @patch("core.orchestrator.record_document")
+    @patch("core.orchestrator.upload_bytes")
+    @patch("core.orchestrator.get_document_record", return_value={"filename": "sample.pdf"})
+    @patch("core.orchestrator.parse_pdf", return_value=([{"page_number": 1, "text": "Hello"}], [], 1))
+    def test_process_does_not_delete_existing_document_on_reupload_failure(
+        self, mock_parse, mock_get_record, mock_upload, mock_record, mock_embed, mock_delete_record, mock_delete_files
+    ):
+        """process() preserves an existing document instead of deleting it when re-upload fails."""
+        tmp = Path(tempfile.mkdtemp())
+        pdf_path = tmp / "sample.pdf"
+        pdf_path.write_bytes(b"%PDF-1.4 mock")
+
+        try:
+            with self.assertRaises(HTTPException) as ctx:
+                process(pdf_path, "sample.pdf", 13, "user-123")
+            self.assertEqual(ctx.exception.status_code, 502)
+            mock_delete_record.assert_not_called()
+            mock_delete_files.assert_not_called()
             self.assertFalse(tmp.exists())
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
@@ -189,12 +221,31 @@ class TestAppEndpoints(unittest.TestCase):
     def setUpClass(cls):
         cls.client = TestClient(app)
         cls.test_doc_name = "__ci_test_api_doc__"
+        cls.user_id = "user-123"
+
+    def setUp(self):
+        app.dependency_overrides[get_current_user] = lambda: self.user_id
+        rate_limiter.reset()
+
+    def tearDown(self):
+        app.dependency_overrides.clear()
+        rate_limiter.reset()
 
     def test_health_check(self):
-        """GET / returns 200 with server status string."""
+        """GET / returns 200 with server status string without requiring auth."""
+        app.dependency_overrides.clear()
         response = self.client.get("/")
         self.assertEqual(response.status_code, 200)
         self.assertIn("Bud's Backend is 200", response.text)
+
+    def test_protected_endpoints_require_auth(self):
+        """Protected endpoints return 401 when Authorization header is missing."""
+        app.dependency_overrides.clear()
+        self.assertEqual(self.client.get("/list_files").status_code, 401)
+        self.assertEqual(self.client.get("/files/sample").status_code, 401)
+        self.assertEqual(self.client.delete("/files/sample").status_code, 401)
+        self.assertEqual(self.client.get("/markdown/sample").status_code, 401)
+        self.assertEqual(self.client.post("/ask/stream", json={"query": "hi"}).status_code, 401)
 
     @patch("app.list_document_filenames")
     def test_list_files(self, mock_list):
@@ -206,6 +257,7 @@ class TestAppEndpoints(unittest.TestCase):
         self.assertIn("files", data)
         self.assertIsInstance(data["files"], list)
         self.assertIn(self.test_doc_name, data["files"])
+        mock_list.assert_called_once_with(self.user_id)
 
     @patch("app.list_document_filenames", side_effect=RuntimeError("DB down"))
     def test_list_files_returns_500_on_error(self, mock_list):
@@ -215,19 +267,19 @@ class TestAppEndpoints(unittest.TestCase):
 
     @patch("core.doc_selector.create_signed_url")
     def test_get_file_success(self, mock_sign):
-        """GET /files/{filename} redirects to a signed Supabase Storage URL."""
+        """GET /files/{filename} returns a signed Supabase Storage URL in JSON."""
         mock_url = "https://signed.example/pdf-reader/pdfs/sample.pdf?token=xyz"
         mock_sign.return_value = mock_url
-        response = self.client.get(f"/files/{self.test_doc_name}", follow_redirects=False)
-        self.assertEqual(response.status_code, 307)
-        self.assertEqual(response.headers["location"], mock_url)
-        mock_sign.assert_called_once_with(f"pdfs/{self.test_doc_name}.pdf")
+        response = self.client.get(f"/files/{self.test_doc_name}")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {"url": mock_url})
+        mock_sign.assert_called_once_with(f"pdfs/{self.user_id}/{self.test_doc_name}.pdf")
 
     @patch("core.doc_selector.get_document_record", return_value=None)
     @patch("core.doc_selector.create_signed_url", return_value=None)
     def test_get_file_not_found(self, mock_sign, mock_get_record):
         """GET /files/{filename} returns 404 for missing file in Supabase Storage."""
-        response = self.client.get("/files/non_existent_file_abc", follow_redirects=False)
+        response = self.client.get("/files/non_existent_file_abc")
         self.assertEqual(response.status_code, 404)
 
     def test_get_file_traversal_blocked(self):
@@ -241,7 +293,7 @@ class TestAppEndpoints(unittest.TestCase):
         response = self.client.delete(f"/files/{self.test_doc_name}")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json(), {"filename": self.test_doc_name, "status": "deleted"})
-        mock_delete.assert_called_once_with(self.test_doc_name)
+        mock_delete.assert_called_once_with(self.test_doc_name, self.user_id)
 
     @patch("app.delete_document_record", return_value=False)
     def test_delete_file_not_found(self, mock_delete):
@@ -254,12 +306,26 @@ class TestAppEndpoints(unittest.TestCase):
         response = self.client.delete("/files/..invalid")
         self.assertEqual(response.status_code, 400)
 
+    @patch("app.delete_document_record", side_effect=RuntimeError("DB down"))
+    def test_delete_file_returns_502_on_supabase_error(self, mock_delete):
+        """DELETE /files/{filename} returns 502 when Supabase deletion errors."""
+        response = self.client.delete("/files/sample")
+        self.assertEqual(response.status_code, 502)
+
     def test_upload_rejects_non_pdf(self):
         """POST /upload rejects files without .pdf extension."""
         files = {"file": ("malicious.txt", b"plain text", "text/plain")}
         response = self.client.post("/upload", files=files)
         self.assertEqual(response.status_code, 400)
         self.assertIn("Only PDF files are accepted", response.text)
+
+    def test_upload_rejects_empty_or_invalid_pdf_stem(self):
+        """POST /upload rejects empty or dot-only PDF stems."""
+        for bad_name in (".pdf", "  .pdf", "..pdf"):
+            files = {"file": (bad_name, b"%PDF-1.4", "application/pdf")}
+            response = self.client.post("/upload", files=files)
+            self.assertEqual(response.status_code, 400)
+            self.assertIn("Invalid PDF filename", response.text)
 
     def test_upload_rejects_empty_file(self):
         """POST /upload rejects empty files."""
@@ -275,6 +341,19 @@ class TestAppEndpoints(unittest.TestCase):
         self.assertEqual(response.status_code, 400)
         self.assertIn("Invalid PDF file", response.text)
 
+    @patch("app.orchestrator.process", return_value={"filename": "ok.pdf", "page_count": 1, "status": "processed"})
+    @patch("app.orchestrator.save", return_value=(Path("/tmp/ok.pdf"), "ok.pdf", 10))
+    def test_upload_rate_limit_returns_429_with_retry_after(self, mock_save, mock_process):
+        """Second immediate upload returns 429 with Retry-After header without saving."""
+        files = {"file": ("ok.pdf", b"%PDF-1.4", "application/pdf")}
+        first = self.client.post("/upload", files=files)
+        self.assertEqual(first.status_code, 200)
+
+        second = self.client.post("/upload", files=files)
+        self.assertEqual(second.status_code, 429)
+        self.assertIn("Retry-After", second.headers)
+        mock_save.assert_called_once()
+
     @patch("app.download_bytes", return_value=None)
     def test_markdown_endpoint_not_found(self, mock_download):
         """GET /markdown/{filename} returns 404 for missing markdown file."""
@@ -285,6 +364,12 @@ class TestAppEndpoints(unittest.TestCase):
         """GET /markdown/{filename} returns 400 when traversal is attempted."""
         response = self.client.get("/markdown/..invalid")
         self.assertEqual(response.status_code, 400)
+
+    @patch("app.download_bytes", return_value=b"{bad json")
+    def test_markdown_endpoint_returns_502_on_corrupted_json(self, mock_download):
+        """GET /markdown/{filename} returns 502 when extracted JSON is corrupted."""
+        response = self.client.get("/markdown/sample")
+        self.assertEqual(response.status_code, 502)
 
     @patch("app.download_bytes")
     def test_markdown_endpoint_success(self, mock_download):
@@ -299,6 +384,7 @@ class TestAppEndpoints(unittest.TestCase):
         self.assertIn("pages", data)
         self.assertEqual(data["pages"][0]["page_number"], 1)
         self.assertIn("# Test Markdown Header", data["pages"][0]["text"])
+        mock_download.assert_called_once_with(f"extracts/{self.user_id}/__test_sample__.json")
 
     @patch("app.orchestrator.stream_query")
     def test_ask_stream_endpoint_success(self, mock_stream):
@@ -312,7 +398,7 @@ class TestAppEndpoints(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertIn("text/event-stream", response.headers["content-type"])
         self.assertIn('"mock answer"', response.text)
-        mock_stream.assert_called_once_with("hello", "sample", None)
+        mock_stream.assert_called_once_with("hello", self.user_id, "sample", None)
 
     @patch("app.orchestrator.stream_query")
     def test_ask_stream_endpoint_error_event(self, mock_stream):
@@ -351,7 +437,18 @@ class TestAppEndpoints(unittest.TestCase):
             json={"query": "Follow up", "doc_name": "sample", "history": history},
         )
         self.assertEqual(response.status_code, 200)
-        mock_stream.assert_called_once_with("Follow up", "sample", history)
+        mock_stream.assert_called_once_with("Follow up", self.user_id, "sample", history)
+
+    @patch("app.orchestrator.stream_query", return_value=iter(['data: {"type": "done"}\n\n']))
+    def test_ask_stream_rate_limit_returns_429(self, mock_stream):
+        """POST /ask/stream returns 429 with Retry-After after 20 questions in an hour."""
+        for _ in range(20):
+            resp = self.client.post("/ask/stream", json={"query": "hello"})
+            self.assertEqual(resp.status_code, 200)
+
+        blocked = self.client.post("/ask/stream", json={"query": "hello"})
+        self.assertEqual(blocked.status_code, 429)
+        self.assertIn("Retry-After", blocked.headers)
 
 
 class TestStreamQueryCitations(unittest.TestCase):
@@ -371,7 +468,7 @@ class TestStreamQueryCitations(unittest.TestCase):
             {"text": "d", "metadata": {"page_number": 31}},
         ]
 
-        events = list(stream_query("question", doc_name="book"))
+        events = list(stream_query("question", user_id="user-123", doc_name="book"))
         first_payload = json.loads(events[0].removeprefix("data: ").strip())
         self.assertEqual(first_payload["type"], "sources")
         self.assertEqual(first_payload["sources"], [{"page": 55}, {"page": 31}, {"page": 46}])

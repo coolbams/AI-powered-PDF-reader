@@ -16,6 +16,7 @@ from fastapi import HTTPException, UploadFile
 
 from .embeddings import embed
 from .exceptions import ConfigurationError, DocumentNotFoundError, EmptyCollectionError
+from .filenames import ensure_pdf_filename, strip_pdf_suffix
 from .generate import stream_response
 from .parser import parse_pdf
 from .prompt_builder import build_prompt
@@ -24,6 +25,7 @@ from .retrieval import Retrieval
 from .supabase_service import (
     delete_document_record,
     delete_storage_files,
+    get_document_record,
     record_document,
     upload_bytes,
 )
@@ -49,6 +51,10 @@ def validate(file: UploadFile, header: bytes | None = None) -> None:
     """Raises 400 if the filename is not a .pdf or its header lacks the %PDF- magic bytes."""
     if not file.filename or not file.filename.lower().endswith(".pdf"):
         raise HTTPException(status_code=400, detail="Only PDF files are accepted")
+    raw_name = Path(file.filename).name
+    stem = raw_name[:-4]
+    if not stem.strip() or stem.strip() in {".", ".."} or ".." in raw_name:
+        raise HTTPException(status_code=400, detail="Invalid PDF filename")
     if header is not None and not header.startswith(PDF_MAGIC_BYTES):
         raise HTTPException(
             status_code=400,
@@ -79,8 +85,7 @@ async def save(file: UploadFile) -> tuple[Path, str, int]:
 
     validate(file, header=bytes(header_buf[:len(PDF_MAGIC_BYTES)]))
 
-    raw_name = Path(file.filename).name
-    safe_name = f"{raw_name[:-4]}.pdf" if raw_name.lower().endswith(".pdf") else f"{raw_name}.pdf"
+    safe_name = ensure_pdf_filename(file.filename)
     tmp_dir = Path(tempfile.mkdtemp(prefix="bud_upload_"))
     pdf_path = tmp_dir / safe_name
 
@@ -100,7 +105,7 @@ async def save(file: UploadFile) -> tuple[Path, str, int]:
         raise
 
 
-def process(pdf_path: Path, filename: str, file_size: int) -> dict:
+def process(pdf_path: Path, filename: str, file_size: int, user_id: str) -> dict:
     """
     Parses the PDF, uploads the PDF + per-page JSON extract to Supabase Storage,
     records metadata in PostgreSQL, embeds chunks into Supabase pgvector, and
@@ -119,10 +124,12 @@ def process(pdf_path: Path, filename: str, file_size: int) -> dict:
 
         uploaded_paths: list[str] = []
         recorded = False
+        is_existing = False
         try:
-            stem = Path(filename).stem
-            pdf_storage_path = f"pdfs/{filename}"
-            extract_storage_path = f"extracts/{stem}.json"
+            is_existing = get_document_record(filename, user_id) is not None
+            stem = strip_pdf_suffix(filename)
+            pdf_storage_path = f"pdfs/{user_id}/{filename}"
+            extract_storage_path = f"extracts/{user_id}/{stem}.json"
 
             upload_bytes(pdf_storage_path, pdf_path.read_bytes(), content_type="application/pdf")
             uploaded_paths.append(pdf_storage_path)
@@ -131,6 +138,7 @@ def process(pdf_path: Path, filename: str, file_size: int) -> dict:
             uploaded_paths.append(extract_storage_path)
 
             record_document(
+                user_id=user_id,
                 filename=filename,
                 file_path=pdf_storage_path,
                 json_extract_path=extract_storage_path,
@@ -139,16 +147,18 @@ def process(pdf_path: Path, filename: str, file_size: int) -> dict:
                 status="processed",
             )
             recorded = True
-            embed(chunks_data, filename)
+            embed(chunks_data, filename, user_id)
         except Exception as e:
             logger.exception("[Orchestrator] Supabase upload/embedding failed for '%s': %s", filename, e)
-            try:
-                if recorded:
-                    delete_document_record(filename)
-                elif uploaded_paths:
-                    delete_storage_files(uploaded_paths)
-            except Exception as rollback_err:
-                logger.warning("[Orchestrator] Rollback cleanup failed for '%s': %s", filename, rollback_err)
+            # shortcut: re-upload overwrites storage in place; skip destructive rollback on failure until versioned keys are needed
+            if not is_existing:
+                try:
+                    if recorded:
+                        delete_document_record(filename, user_id)
+                    elif uploaded_paths:
+                        delete_storage_files(uploaded_paths)
+                except Exception as rollback_err:
+                    logger.warning("[Orchestrator] Rollback cleanup failed for '%s': %s", filename, rollback_err)
             raise HTTPException(
                 status_code=502,
                 detail="PDF processed but could not upload to storage. Please retry.",
@@ -163,10 +173,10 @@ def process(pdf_path: Path, filename: str, file_size: int) -> dict:
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
-def stream_query(request: str, doc_name: str | None = None, history: list[dict] | None = None):
+def stream_query(request: str, user_id: str, doc_name: str | None = None, history: list[dict] | None = None):
     """Performs retrieval and yields SSE events: sources, token chunks, and done."""
     try:
-        candidates = get_retrieval().search(request, doc_name=doc_name)
+        candidates = get_retrieval().search(request, user_id=user_id, doc_name=doc_name)
         chunks = rerank(request, candidates, top_k=4)
     except EmptyCollectionError:
         yield f"data: {json.dumps({'type': 'error', 'detail': 'No documents have been uploaded yet. Please upload a PDF first.'})}\n\n"

@@ -57,26 +57,30 @@ class TestSupabaseService(unittest.TestCase):
 
         mock_res = MagicMock()
         mock_res.data = [{
+            "user_id": "user-123",
             "filename": "test.pdf",
-            "file_path": "pdfs/test.pdf",
+            "file_path": "pdfs/user-123/test.pdf",
             "page_count": 5
         }]
         mock_table.upsert.return_value.execute.return_value = mock_res
-        mock_table.select.return_value.in_.return_value.limit.return_value.execute.return_value = mock_res
+        mock_table.select.return_value.eq.return_value.in_.return_value.limit.return_value.execute.return_value = mock_res
 
         with patch("core.supabase_service.get_supabase_client", return_value=mock_client):
             rec = supabase_service.record_document(
+                user_id="user-123",
                 filename="test.pdf",
-                file_path="pdfs/test.pdf",
+                file_path="pdfs/user-123/test.pdf",
                 page_count=5
             )
             self.assertEqual(rec["filename"], "test.pdf")
             self.assertEqual(rec["page_count"], 5)
+            self.assertEqual(mock_table.upsert.call_args.kwargs["on_conflict"], "user_id,filename")
 
-            fetched = supabase_service.get_document_record("test.pdf")
+            fetched = supabase_service.get_document_record("test.pdf", "user-123")
             self.assertIsNotNone(fetched)
             self.assertEqual(fetched["filename"], "test.pdf")
-            mock_table.select.return_value.in_.assert_called_with("filename", ["test.pdf", "test"])
+            mock_table.select.return_value.eq.assert_called_with("user_id", "user-123")
+            mock_table.select.return_value.eq.return_value.in_.assert_called_with("filename", ["test.pdf", "test"])
 
     @patch("core.supabase_service.is_supabase_enabled", return_value=True)
     def test_list_document_filenames(self, mock_enabled):
@@ -90,11 +94,12 @@ class TestSupabaseService(unittest.TestCase):
             {"filename": "document_b.pdf"},
             {"filename": "Ch. 2.1.PDF"},
         ]
-        mock_table.select.return_value.order.return_value.execute.return_value = mock_res
+        mock_table.select.return_value.eq.return_value.order.return_value.execute.return_value = mock_res
 
         with patch("core.supabase_service.get_supabase_client", return_value=mock_client):
-            names = supabase_service.list_document_filenames()
+            names = supabase_service.list_document_filenames("user-123")
             self.assertEqual(names, ["document_a", "document_b", "Ch. 2.1"])
+            mock_table.select.return_value.eq.assert_called_with("user_id", "user-123")
 
     @patch("core.supabase_service.is_supabase_enabled", return_value=True)
     def test_create_signed_url_returns_url_and_handles_errors(self, mock_enabled):
@@ -118,32 +123,57 @@ class TestSupabaseService(unittest.TestCase):
 
         with patch("core.supabase_service.get_supabase_client", return_value=mock_client):
             with self.assertRaises(RuntimeError):
-                supabase_service.list_document_filenames()
+                supabase_service.list_document_filenames("user-123")
 
     def test_delete_document_record_deletes_storage_and_resolved_filename(self):
+        call_order = []
         mock_client = MagicMock()
         mock_table = MagicMock()
         mock_client.table.return_value = mock_table
+        mock_table.delete.return_value.eq.return_value.eq.return_value.execute.side_effect = (
+            lambda: call_order.append("db_delete") or MagicMock()
+        )
 
         doc = {
             "filename": "report.pdf",
-            "file_path": "pdfs/report.pdf",
-            "json_extract_path": "extracts/report.json",
+            "file_path": "pdfs/user-123/report.pdf",
+            "json_extract_path": "extracts/user-123/report.json",
+        }
+        with patch("core.supabase_service.get_supabase_client", return_value=mock_client), \
+             patch("core.supabase_service.get_document_record", return_value=doc), \
+             patch("core.supabase_service.delete_storage_files", side_effect=lambda paths: call_order.append("storage_delete") or True) as mock_del_files:
+            result = supabase_service.delete_document_record("report", "user-123")
+
+        self.assertTrue(result)
+        self.assertEqual(call_order, ["db_delete", "storage_delete"])
+        mock_del_files.assert_called_once_with(["pdfs/user-123/report.pdf", "extracts/user-123/report.json"])
+        mock_table.delete.return_value.eq.assert_called_once_with("user_id", "user-123")
+        mock_table.delete.return_value.eq.return_value.eq.assert_called_once_with("filename", "report.pdf")
+
+    def test_delete_document_record_raises_and_keeps_storage_when_db_delete_fails(self):
+        mock_client = MagicMock()
+        mock_table = MagicMock()
+        mock_client.table.return_value = mock_table
+        mock_table.delete.return_value.eq.return_value.eq.return_value.execute.side_effect = RuntimeError("DB delete failed")
+
+        doc = {
+            "filename": "report.pdf",
+            "file_path": "pdfs/user-123/report.pdf",
+            "json_extract_path": "extracts/user-123/report.json",
         }
         with patch("core.supabase_service.get_supabase_client", return_value=mock_client), \
              patch("core.supabase_service.get_document_record", return_value=doc), \
              patch("core.supabase_service.delete_storage_files") as mock_del_files:
-            result = supabase_service.delete_document_record("report")
+            with self.assertRaises(RuntimeError):
+                supabase_service.delete_document_record("report", "user-123")
 
-        self.assertTrue(result)
-        mock_del_files.assert_called_once_with(["pdfs/report.pdf", "extracts/report.json"])
-        mock_table.delete.return_value.eq.assert_called_once_with("filename", "report.pdf")
+        mock_del_files.assert_not_called()
 
     def test_delete_document_record_returns_false_when_missing(self):
         mock_client = MagicMock()
         with patch("core.supabase_service.get_supabase_client", return_value=mock_client), \
              patch("core.supabase_service.get_document_record", return_value=None):
-            result = supabase_service.delete_document_record("missing")
+            result = supabase_service.delete_document_record("missing", "user-123")
 
         self.assertFalse(result)
         mock_client.table.assert_not_called()

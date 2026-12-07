@@ -85,10 +85,11 @@ uv run uvicorn app:app --reload --port 8000
 | `LLAMA_PARSE_TIER` | `cost_effective` | LlamaParse tier |
 | `GROQ_API_KEY` | — | Groq API key |
 | `LLM` | `openai/gpt-oss-20b` | Groq chat completion model |
-| `EMBEDDING_MODEL` | `BAAI/bge-small-en-v1.5` | SentenceTransformer model (`384`-dim matches schema) |
+| `CLOUDFLARE_ACCOUNT_ID` | — | Cloudflare account ID for Workers AI (`bge-small-en-v1.5` & `bge-reranker-base`) |
+| `CLOUDFLARE_API_TOKEN` | — | Cloudflare API token with Workers AI Read permission |
 | `CHUNK_SIZE` | `1200` | Text splitter chunk size |
 | `CHUNK_OVERLAP` | `200` | Text splitter chunk overlap |
-| `CORS_ORIGINS` | `*` | Comma-separated allowed browser origins |
+| `CORS_ORIGINS` | `http://localhost:5173` | Comma-separated allowed browser origins |
 | `DEBUG` | `false` | FastAPI debug mode |
 
 ### 3. Frontend

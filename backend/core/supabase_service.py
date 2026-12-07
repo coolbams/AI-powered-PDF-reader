@@ -4,6 +4,7 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 from .exceptions import ConfigurationError
+from .filenames import ensure_pdf_filename, strip_pdf_suffix
 
 load_dotenv()
 
@@ -118,12 +119,8 @@ def create_signed_url(
         return None
 
 
-def _strip_pdf_suffix(filename: str) -> str:
-    safe = Path(filename).name
-    return safe[:-4] if safe.lower().endswith(".pdf") else safe
-
-
 def record_document(
+    user_id: str,
     filename: str,
     file_path: str,
     json_extract_path: str | None = None,
@@ -134,8 +131,9 @@ def record_document(
     """Upserts document metadata into the Supabase 'documents' table."""
     client = get_supabase_client()
     payload = {
+        "user_id": user_id,
         "filename": filename,
-        "title": _strip_pdf_suffix(filename),
+        "title": strip_pdf_suffix(filename),
         "file_path": file_path.lstrip("/"),
         "json_extract_path": json_extract_path.lstrip("/") if json_extract_path else None,
         "file_size_bytes": file_size_bytes,
@@ -143,48 +141,64 @@ def record_document(
         "status": status,
     }
 
-    res = client.table("documents").upsert(payload, on_conflict="filename").execute()
+    res = client.table("documents").upsert(payload, on_conflict="user_id,filename").execute()
     return res.data[0] if (res.data and len(res.data) > 0) else payload
 
 
-def get_document_record(filename: str) -> dict | None:
-    """Fetches document metadata from the 'documents' table."""
+def get_document_record(filename: str, user_id: str) -> dict | None:
+    """Fetches document metadata from the 'documents' table for a given user."""
     client = get_supabase_client()
     try:
         safe_name = Path(filename).name
-        stem_name = _strip_pdf_suffix(safe_name)
-        pdf_name = f"{stem_name}.pdf"
+        stem_name = strip_pdf_suffix(safe_name)
+        pdf_name = ensure_pdf_filename(safe_name)
         candidates = list(dict.fromkeys([safe_name, stem_name, pdf_name]))
 
-        res = client.table("documents").select("*").in_("filename", candidates).limit(1).execute()
+        res = (
+            client.table("documents")
+            .select("*")
+            .eq("user_id", user_id)
+            .in_("filename", candidates)
+            .limit(1)
+            .execute()
+        )
         if res.data and len(res.data) > 0:
             return res.data[0]
         return None
     except Exception as e:
         logger.warning("Failed to fetch document record for '%s': %s", filename, e)
-        return None
+        raise
 
 
-def list_document_filenames() -> list[str]:
-    """Retrieves list of all document filenames from the 'documents' table in Supabase."""
+def list_document_filenames(user_id: str) -> list[str]:
+    """Retrieves list of document filenames from the 'documents' table for a given user."""
     client = get_supabase_client()
     try:
-        res = client.table("documents").select("filename").order("created_at", desc=True).execute()
+        res = (
+            client.table("documents")
+            .select("filename")
+            .eq("user_id", user_id)
+            .order("created_at", desc=True)
+            .execute()
+        )
         if res.data:
-            return [_strip_pdf_suffix(item["filename"]) for item in res.data if "filename" in item]
+            return [strip_pdf_suffix(item["filename"]) for item in res.data if "filename" in item]
         return []
     except Exception as e:
         logger.warning("Failed to list documents from Supabase: %s", e)
         raise
 
 
-def delete_document_record(filename: str) -> bool:
+def delete_document_record(filename: str, user_id: str) -> bool:
     """Deletes document row from Supabase database (cascading chunks) and associated bucket assets."""
     client = get_supabase_client()
     try:
-        doc = get_document_record(filename)
+        doc = get_document_record(filename, user_id)
         if not doc:
             return False
+
+        target_filename = doc.get("filename") or filename
+        client.table("documents").delete().eq("user_id", user_id).eq("filename", target_filename).execute()
 
         storage_paths = [
             doc.get("file_path"),
@@ -194,9 +208,7 @@ def delete_document_record(filename: str) -> bool:
         if valid_paths:
             delete_storage_files(valid_paths)
 
-        target_filename = doc.get("filename") or filename
-        client.table("documents").delete().eq("filename", target_filename).execute()
         return True
     except Exception as e:
         logger.warning("Failed to delete document '%s' from Supabase: %s", filename, e)
-        return False
+        raise

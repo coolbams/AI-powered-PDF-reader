@@ -1,7 +1,16 @@
 import { useEffect, useState, useRef } from "react"
 import { PanelLeft, Plus, FileText, Trash2, AlertCircle, Files } from "lucide-react"
 import { Button } from "@base-ui/react/button"
-import { API_BASE_URL } from "../config"
+import { authFetch } from "../lib/supabase"
+
+function formatCooldown(seconds) {
+    const h = Math.floor(seconds / 3600)
+    const m = Math.floor((seconds % 3600) / 60)
+    const s = seconds % 60
+    if (h > 0) return m > 0 ? `${h}h ${m}m` : `${h}h`
+    if (m > 0) return s > 0 ? `${m}m ${s}s` : `${m}m`
+    return `${s}s`
+}
 
 // This component is the left sidebar for managing uploaded PDFs.
 // It lets the user:
@@ -14,13 +23,28 @@ export default function UploadSidebar({ activeDoc, onSelectDoc, isCollapsed = fa
     const [isLoading, setIsLoading] = useState(true)
     const fileInputRef = useRef(null)
     const [isUploading, setIsUploading] = useState(false)
+    const [cooldownSeconds, setCooldownSeconds] = useState(0)
     const [deletingFile, setDeletingFile] = useState(null)
     const [error, setError] = useState("")
+
+    useEffect(() => {
+        if (cooldownSeconds <= 0) return
+        const timer = setInterval(() => {
+            setCooldownSeconds((prev) => {
+                if (prev <= 1) {
+                    setError("")
+                    return 0
+                }
+                return prev - 1
+            })
+        }, 1000)
+        return () => clearInterval(timer)
+    }, [cooldownSeconds])
 
     const fetchFiles = async (signal) => {
         try {
             setIsLoading(true)
-            const res = await fetch(`${API_BASE_URL}/list_files`, { signal })
+            const res = await authFetch("/list_files", { signal })
             if (!res.ok) {
                 throw new Error("Failed to load documents from the server.")
             }
@@ -55,7 +79,7 @@ export default function UploadSidebar({ activeDoc, onSelectDoc, isCollapsed = fa
             const formData = new FormData()
             formData.append("file", selectedFile)
 
-            const res = await fetch(`${API_BASE_URL}/upload`, {
+            const res = await authFetch("/upload", {
                 method: "POST",
                 body: formData,
             })
@@ -69,6 +93,12 @@ export default function UploadSidebar({ activeDoc, onSelectDoc, isCollapsed = fa
                     if (errData?.detail) message = errData.detail
                 } catch {
                     // ignore non-JSON error bodies
+                }
+                if (res.status === 429) {
+                    const retryAfter = parseInt(res.headers.get("Retry-After") || "0", 10)
+                    if (retryAfter > 0) {
+                        setCooldownSeconds(retryAfter)
+                    }
                 }
                 setError(message)
             }
@@ -89,7 +119,7 @@ export default function UploadSidebar({ activeDoc, onSelectDoc, isCollapsed = fa
             setDeletingFile(file)
             setError("")
 
-            const res = await fetch(`${API_BASE_URL}/files/${encodeURIComponent(file)}`, {
+            const res = await authFetch(`/files/${encodeURIComponent(file)}`, {
                 method: "DELETE",
             })
 
@@ -153,7 +183,6 @@ export default function UploadSidebar({ activeDoc, onSelectDoc, isCollapsed = fa
                 <div className="w-full h-15 px-5 flex items-center justify-between" id="Title">
                     <h2 className="text-gray-200"> Sources </h2>
                     <Button
-                        variant="default"
                         onClick={onToggleCollapse}
                         aria-label="Collapse sources panel"
                         title="Collapse sources panel"
@@ -166,12 +195,17 @@ export default function UploadSidebar({ activeDoc, onSelectDoc, isCollapsed = fa
                 {/* Upload button area */}
                 <div className="w-full h-10 my-5 px-5 flex items-center justify-center" id="Upload Button">
                     <Button
-                        variant="default"
                         onClick={() => fileInputRef.current?.click()}
-                        disabled={isUploading}
-                        className="flex gap-2 rounded-2xl justify-center bg-[#0E0E0E] w-full h-full items-center cursor-pointer hover:bg-[#151515] transition-colors">
+                        disabled={isUploading || cooldownSeconds > 0}
+                        className="flex gap-2 rounded-2xl justify-center bg-[#0E0E0E] w-full h-full items-center cursor-pointer hover:bg-[#151515] disabled:opacity-50 disabled:cursor-not-allowed transition-colors">
                         <Plus className="h-4 w-4 text-white"/>
-                        <h2 className="text-gray-200"> {isUploading ? "Uploading..." : "Upload PDF files"} </h2>
+                        <h2 className="text-gray-200">
+                            {isUploading
+                                ? "Uploading..."
+                                : cooldownSeconds > 0
+                                    ? `Wait ${formatCooldown(cooldownSeconds)}`
+                                    : "Upload PDF files"}
+                        </h2>
                     </Button>
 
                     <input

@@ -1,4 +1,5 @@
 import { useState } from "react";
+import AuthGate from "./components/AuthGate";
 import Header from "./components/Header";
 import ThreeBodiedPane from "./components/ThreeBodiedPane";
 
@@ -8,12 +9,23 @@ export default function App() {
   const [activeDoc, setActiveDoc] = useState(null);
 
   return (
-    <div className="h-screen flex flex-col px-8 bg-[#0E0E0E] overflow-hidden">
-      {/* Header sits at the top of the page */}
-      <Header activeDoc={activeDoc} />
+    <AuthGate>
+      {({ user, onSignOut }) => (
+        <div className="h-screen flex flex-col px-8 bg-[#0E0E0E] overflow-hidden">
+          {/* Header sits at the top of the page */}
+          <Header
+            activeDoc={activeDoc}
+            user={user}
+            onSignOut={() => {
+              setActiveDoc(null);
+              return onSignOut();
+            }}
+          />
 
-      {/* Main dashboard layout: upload sidebar + PDF viewer + chatbot */}
-      <ThreeBodiedPane activeDoc={activeDoc} onSelectDoc={setActiveDoc} />
-    </div>
+          {/* Main dashboard layout: upload sidebar + PDF viewer + chatbot */}
+          <ThreeBodiedPane activeDoc={activeDoc} onSelectDoc={setActiveDoc} />
+        </div>
+      )}
+    </AuthGate>
   );
 }

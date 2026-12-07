@@ -26,11 +26,12 @@ class TestChunker(unittest.TestCase):
 
 
 class TestReranker(unittest.TestCase):
-    @patch("core.reranker.get_reranker_model")
-    def test_rerank_sorts_descending_and_respects_top_k(self, mock_get_model):
-        mock_model = MagicMock()
-        mock_model.predict.return_value = [0.1, 0.9, 0.5]
-        mock_get_model.return_value = mock_model
+    @patch("core.reranker.rerank_texts")
+    def test_rerank_sorts_descending_and_respects_top_k(self, mock_rerank_texts):
+        mock_rerank_texts.return_value = [
+            {"index": 1, "score": 0.9},
+            {"index": 2, "score": 0.5},
+        ]
 
         chunks = [
             {"text": "low", "metadata": {"page_number": 1}},
@@ -39,8 +40,8 @@ class TestReranker(unittest.TestCase):
         ]
         top = rerank("my question", chunks, top_k=2)
 
-        mock_model.predict.assert_called_once_with(
-            [("my question", "low"), ("my question", "high"), ("my question", "mid")]
+        mock_rerank_texts.assert_called_once_with(
+            "my question", ["low", "high", "mid"], top_k=2
         )
         self.assertEqual([c["text"] for c in top], ["high", "mid"])
         self.assertAlmostEqual(top[0]["rerank_score"], 0.9)
@@ -67,7 +68,7 @@ class TestStreamQueryPipeline(unittest.TestCase):
         ]
         mock_rerank.return_value = [{"text": "ctx", "metadata": {"page_number": 4}}]
 
-        events = [json.loads(line.removeprefix("data: ").strip()) for line in stream_query("q", doc_name="doc")]
+        events = [json.loads(line.removeprefix("data: ").strip()) for line in stream_query("q", user_id="user-123", doc_name="doc")]
         self.assertEqual(
             events,
             [
@@ -81,19 +82,19 @@ class TestStreamQueryPipeline(unittest.TestCase):
     @patch("core.orchestrator.get_retrieval")
     def test_stream_query_emits_error_on_empty_collection_or_missing_doc(self, mock_get_retrieval):
         mock_get_retrieval.return_value.search.side_effect = EmptyCollectionError("empty")
-        events = [json.loads(line.removeprefix("data: ").strip()) for line in stream_query("q")]
+        events = [json.loads(line.removeprefix("data: ").strip()) for line in stream_query("q", user_id="user-123")]
         self.assertEqual(events[0]["type"], "error")
         self.assertIn("No documents", events[0]["detail"])
 
         mock_get_retrieval.return_value.search.side_effect = DocumentNotFoundError("Missing book")
-        events2 = [json.loads(line.removeprefix("data: ").strip()) for line in stream_query("q", doc_name="x")]
+        events2 = [json.loads(line.removeprefix("data: ").strip()) for line in stream_query("q", user_id="user-123", doc_name="x")]
         self.assertEqual(events2, [{"type": "error", "detail": "Missing book"}])
 
     @patch("core.orchestrator.rerank", return_value=[])
     @patch("core.orchestrator.get_retrieval")
     def test_stream_query_emits_error_when_rerank_returns_empty(self, mock_get_retrieval, mock_rerank):
         mock_get_retrieval.return_value.search.return_value = []
-        events = [json.loads(line.removeprefix("data: ").strip()) for line in stream_query("q")]
+        events = [json.loads(line.removeprefix("data: ").strip()) for line in stream_query("q", user_id="user-123")]
         self.assertEqual(events, [{"type": "error", "detail": "No relevant content found in the documents."}])
 
     @patch("core.orchestrator.stream_response")
@@ -108,7 +109,7 @@ class TestStreamQueryPipeline(unittest.TestCase):
         mock_rerank.return_value = [{"text": "ctx", "metadata": {"page_number": 2}}]
         mock_stream.side_effect = failing_stream
 
-        events = [json.loads(line.removeprefix("data: ").strip()) for line in stream_query("q")]
+        events = [json.loads(line.removeprefix("data: ").strip()) for line in stream_query("q", user_id="user-123")]
         self.assertEqual(
             events,
             [

@@ -13,6 +13,7 @@ from llama_cloud import LlamaCloud
 
 from .chunker import chunk_pages
 from .exceptions import ConfigurationError
+from .filenames import strip_pdf_suffix
 
 load_dotenv()
 
@@ -43,7 +44,7 @@ def parse_pdf(pdf_path: Path, filename: str) -> tuple[list[dict], list[dict], in
     deletes the remote file in `finally`, chunks each page in memory, and returns
     `(pages_metadata, chunks_data, page_count)`.
     """
-    stem = Path(filename).stem
+    stem = strip_pdf_suffix(filename)
     tier = os.getenv("LLAMA_PARSE_TIER") or DEFAULT_LLAMA_PARSE_TIER
     version = os.getenv("LLAMA_PARSE_VERSION") or DEFAULT_LLAMA_PARSE_VERSION
 
@@ -94,5 +95,7 @@ def parse_pdf(pdf_path: Path, filename: str) -> tuple[list[dict], list[dict], in
         {"text": c.page_content, "metadata": c.metadata}
         for c in chunks_results
     ]
+    if not chunks_data:
+        raise RuntimeError(f"No extractable text found in '{filename}'.")
 
     return pages_metadata, chunks_data, page_count

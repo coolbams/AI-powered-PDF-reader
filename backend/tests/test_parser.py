@@ -86,7 +86,10 @@ class TestParser(unittest.TestCase):
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
-    @patch("core.parser.chunk_pages", return_value=[])
+    @patch(
+        "core.parser.chunk_pages",
+        return_value=[SimpleNamespace(page_content="# Good", metadata={"page_number": 1, "doc_name": "partial"})],
+    )
     @patch("core.parser.get_llama_client")
     def test_parse_pdf_skips_failed_pages(self, mock_get_client, mock_chunk):
         tmp = Path(tempfile.mkdtemp())
@@ -151,7 +154,10 @@ class TestParser(unittest.TestCase):
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
-    @patch("core.parser.chunk_pages", return_value=[])
+    @patch(
+        "core.parser.chunk_pages",
+        return_value=[SimpleNamespace(page_content="Content", metadata={"page_number": 1, "doc_name": "agentic"})],
+    )
     @patch("core.parser.get_llama_client")
     def test_parse_pdf_respects_env_tier_and_version(self, mock_get_client, mock_chunk):
         tmp = Path(tempfile.mkdtemp())
@@ -180,6 +186,28 @@ class TestParser(unittest.TestCase):
                 version="2026-07-24",
                 expand=["markdown"],
             )
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    @patch("core.parser.get_llama_client")
+    def test_parse_pdf_raises_when_all_pages_have_blank_text(self, mock_get_client):
+        tmp = Path(tempfile.mkdtemp())
+        pdf_path = tmp / "blank.pdf"
+        pdf_path.write_bytes(b"%PDF-1.4")
+
+        mock_client = MagicMock()
+        mock_client.files.create.return_value = SimpleNamespace(id="file-blank")
+        mock_client.parsing.parse.return_value = SimpleNamespace(
+            markdown=SimpleNamespace(
+                pages=[SimpleNamespace(page_number=1, markdown="   \n  ", success=True)]
+            )
+        )
+        mock_get_client.return_value = mock_client
+
+        try:
+            with self.assertRaises(RuntimeError):
+                parse_pdf(pdf_path, "blank.pdf")
+            mock_client.files.delete.assert_called_once_with("file-blank")
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
