@@ -15,7 +15,12 @@ from pathlib import Path
 from fastapi import HTTPException, UploadFile
 
 from .embeddings import embed
-from .exceptions import ConfigurationError, DocumentNotFoundError, EmptyCollectionError
+from .exceptions import (
+    ConfigurationError,
+    DocumentNotFoundError,
+    EmptyCollectionError,
+    UnextractableDocumentError,
+)
 from .filenames import ensure_pdf_filename, reject_path_traversal, strip_pdf_suffix
 from .generate import stream_response
 from .parser import parse_pdf
@@ -101,7 +106,7 @@ async def save(file: UploadFile) -> tuple[Path, str, int]:
 
         logger.info("[Orchestrator] Streamed '%s' (%d bytes) to temp file.", safe_name, size)
         return pdf_path, safe_name, size
-    except Exception:
+    except BaseException:
         shutil.rmtree(tmp_dir, ignore_errors=True)
         raise
 
@@ -118,10 +123,13 @@ def process(pdf_path: Path, filename: str, file_size: int, user_id: str) -> dict
             pages_metadata, chunks_data, page_count = parse_pdf(pdf_path, filename)
         except ConfigurationError as e:
             logger.error("[Orchestrator] Parser configuration error for '%s': %s", filename, e)
-            raise HTTPException(status_code=500, detail=str(e))
+            raise HTTPException(status_code=500, detail="Server configuration error.")
+        except UnextractableDocumentError as e:
+            logger.warning("[Orchestrator] Unextractable PDF '%s': %s", filename, e)
+            raise HTTPException(status_code=422, detail="No extractable text was found in this PDF.")
         except Exception as e:
             logger.exception("[Orchestrator] LlamaParse failed for '%s': %s", filename, e)
-            raise HTTPException(status_code=502, detail=f"Failed to parse PDF via LlamaParse: {e}")
+            raise HTTPException(status_code=502, detail="Failed to parse PDF. Please retry.")
 
         uploaded_paths: list[str] = []
         recorded = False

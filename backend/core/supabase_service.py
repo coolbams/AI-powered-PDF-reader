@@ -72,6 +72,15 @@ def upload_bytes(
     return normalized_path
 
 
+def _is_storage_not_found(err: Exception) -> bool:
+    """Returns True when a Supabase Storage exception represents a missing object (404)."""
+    status = str(getattr(err, "status", "") or getattr(err, "status_code", ""))
+    if status == "404":
+        return True
+    text = str(err).lower()
+    return "not found" in text or "not_found" in text or "nosuchkey" in text or "404" in text
+
+
 def download_bytes(storage_path: str, bucket_name: str | None = None) -> bytes | None:
     """Downloads file bytes from Supabase Storage. Returns None if not found."""
     client = get_supabase_client()
@@ -81,7 +90,9 @@ def download_bytes(storage_path: str, bucket_name: str | None = None) -> bytes |
         return client.storage.from_(bucket).download(normalized_path)
     except Exception as e:
         logger.warning("Failed to download %s from Supabase Storage: %s", storage_path, e)
-        return None
+        if _is_storage_not_found(e):
+            return None
+        raise
 
 
 def delete_storage_files(storage_paths: list[str], bucket_name: str | None = None) -> bool:
@@ -116,7 +127,9 @@ def create_signed_url(
         return None
     except Exception as e:
         logger.warning("Failed to create signed URL for %s in Supabase Storage: %s", storage_path, e)
-        return None
+        if _is_storage_not_found(e):
+            return None
+        raise
 
 
 def record_document(
@@ -205,8 +218,14 @@ def delete_document_record(filename: str, user_id: str) -> bool:
             doc.get("json_extract_path"),
         ]
         valid_paths = [p for p in storage_paths if p]
-        if valid_paths:
-            delete_storage_files(valid_paths)
+        if valid_paths and not delete_storage_files(valid_paths):
+            logger.error(
+                "Deleted DB record for '%s' (user %s) but failed to remove storage files %s",
+                target_filename,
+                user_id,
+                valid_paths,
+            )
+            raise RuntimeError(f"Failed to delete storage assets for '{target_filename}'.")
 
         return True
     except Exception as e:

@@ -12,7 +12,7 @@ from dotenv import load_dotenv
 from llama_cloud import LlamaCloud
 
 from .chunker import chunk_pages
-from .exceptions import ConfigurationError
+from .exceptions import ConfigurationError, UnextractableDocumentError
 from .filenames import strip_pdf_suffix
 
 load_dotenv()
@@ -85,7 +85,7 @@ def parse_pdf(pdf_path: Path, filename: str) -> tuple[list[dict], list[dict], in
         chunker_pages.append({"metadata": {"page_number": page_num}, "text": markdown_text})
 
     if not pages_metadata:
-        raise RuntimeError(f"LlamaParse returned no parseable pages for '{filename}'.")
+        raise UnextractableDocumentError(f"LlamaParse returned no parseable pages for '{filename}'.")
 
     page_count = len(pages_metadata)
     logger.info("[Parser] Parsed %d pages from '%s' via LlamaParse", page_count, filename)
@@ -96,6 +96,6 @@ def parse_pdf(pdf_path: Path, filename: str) -> tuple[list[dict], list[dict], in
         for c in chunks_results
     ]
     if not chunks_data:
-        raise RuntimeError(f"No extractable text found in '{filename}'.")
+        raise UnextractableDocumentError(f"No extractable text found in '{filename}'.")
 
     return pages_metadata, chunks_data, page_count

@@ -116,6 +116,17 @@ class TestSupabaseService(unittest.TestCase):
             mock_bucket.create_signed_url.side_effect = RuntimeError("not found")
             self.assertIsNone(supabase_service.create_signed_url("pdfs/missing.pdf"))
 
+            mock_bucket.create_signed_url.side_effect = ConnectionError("Storage unreachable")
+            with self.assertRaises(ConnectionError):
+                supabase_service.create_signed_url("pdfs/doc.pdf")
+
+            mock_bucket.download.side_effect = RuntimeError("404 Not Found")
+            self.assertIsNone(supabase_service.download_bytes("pdfs/missing.pdf"))
+
+            mock_bucket.download.side_effect = ConnectionError("Storage unreachable")
+            with self.assertRaises(ConnectionError):
+                supabase_service.download_bytes("pdfs/doc.pdf")
+
     @patch("core.supabase_service.is_supabase_enabled", return_value=True)
     def test_list_document_filenames_raises_on_error(self, mock_enabled):
         mock_client = MagicMock()
@@ -177,6 +188,21 @@ class TestSupabaseService(unittest.TestCase):
 
         self.assertFalse(result)
         mock_client.table.assert_not_called()
+
+    def test_delete_document_record_raises_when_storage_delete_fails(self):
+        mock_client = MagicMock()
+        mock_table = MagicMock()
+        mock_client.table.return_value = mock_table
+        doc = {
+            "filename": "report.pdf",
+            "file_path": "pdfs/user-123/report.pdf",
+            "json_extract_path": "extracts/user-123/report.json",
+        }
+        with patch("core.supabase_service.get_supabase_client", return_value=mock_client), \
+             patch("core.supabase_service.get_document_record", return_value=doc), \
+             patch("core.supabase_service.delete_storage_files", return_value=False):
+            with self.assertRaises(RuntimeError):
+                supabase_service.delete_document_record("report", "user-123")
 
 
 if __name__ == "__main__":

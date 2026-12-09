@@ -10,6 +10,7 @@ from fastapi import HTTPException
 
 from app import app
 from core.auth import get_current_user
+from core.exceptions import ConfigurationError, UnextractableDocumentError
 from core.orchestrator import process, save
 from core.rate_limit import rate_limiter
 
@@ -102,6 +103,29 @@ class TestUploadSave(unittest.TestCase):
             finally:
                 shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_upload_cancellation_cleans_up_temp_dir(self):
+        """save() removes tmp_dir when upload is cancelled mid-stream."""
+        class CancellingUpload:
+            filename = "cancelled.pdf"
+
+            def __init__(self):
+                self.calls = 0
+
+            async def read(self, size=-1):
+                self.calls += 1
+                if self.calls == 1:
+                    return b"%PDF-1.4"
+                raise asyncio.CancelledError()
+
+        tmp = Path(tempfile.mkdtemp())
+        with patch("core.orchestrator.tempfile.mkdtemp", return_value=str(tmp)):
+            try:
+                with self.assertRaises(asyncio.CancelledError):
+                    asyncio.run(save(CancellingUpload()))
+                self.assertFalse(tmp.exists())
+            finally:
+                shutil.rmtree(tmp, ignore_errors=True)
+
 
 class TestUploadProcess(unittest.TestCase):
     @patch("core.orchestrator.get_document_record", return_value=None)
@@ -160,6 +184,50 @@ class TestUploadProcess(unittest.TestCase):
             self.assertFalse(tmp.exists())
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
+
+    @patch("core.orchestrator.parse_pdf", side_effect=UnextractableDocumentError("No text"))
+    def test_process_returns_422_on_unextractable_pdf(self, mock_parse):
+        """process() raises 422 when PDF has no extractable text."""
+        tmp = Path(tempfile.mkdtemp())
+        pdf_path = tmp / "blank.pdf"
+        pdf_path.write_bytes(b"%PDF-1.4 mock")
+
+        try:
+            with self.assertRaises(HTTPException) as ctx:
+                process(pdf_path, "blank.pdf", 13, "user-123")
+            self.assertEqual(ctx.exception.status_code, 422)
+            self.assertIn("No extractable text", ctx.exception.detail)
+            self.assertFalse(tmp.exists())
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    @patch("core.orchestrator.parse_pdf", side_effect=ConfigurationError("LLAMA_CLOUD_API_KEY missing"))
+    def test_process_hides_internal_details_on_config_and_parse_errors(self, mock_parse):
+        """process() hides internal config and upstream error messages from clients."""
+        tmp = Path(tempfile.mkdtemp())
+        pdf_path = tmp / "sample.pdf"
+        pdf_path.write_bytes(b"%PDF-1.4 mock")
+
+        try:
+            with self.assertRaises(HTTPException) as ctx_cfg:
+                process(pdf_path, "sample.pdf", 13, "user-123")
+            self.assertEqual(ctx_cfg.exception.status_code, 500)
+            self.assertNotIn("LLAMA_CLOUD_API_KEY", ctx_cfg.exception.detail)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+        tmp2 = Path(tempfile.mkdtemp())
+        pdf_path2 = tmp2 / "sample.pdf"
+        pdf_path2.write_bytes(b"%PDF-1.4 mock")
+        mock_parse.side_effect = RuntimeError("internal stack secret")
+
+        try:
+            with self.assertRaises(HTTPException) as ctx_up:
+                process(pdf_path2, "sample.pdf", 13, "user-123")
+            self.assertEqual(ctx_up.exception.status_code, 502)
+            self.assertNotIn("internal stack secret", ctx_up.exception.detail)
+        finally:
+            shutil.rmtree(tmp2, ignore_errors=True)
 
     @patch("core.orchestrator.get_document_record", return_value=None)
     @patch("core.orchestrator.delete_document_record")
@@ -276,9 +344,10 @@ class TestAppEndpoints(unittest.TestCase):
 
     @patch("app.list_document_filenames", side_effect=RuntimeError("DB down"))
     def test_list_files_returns_500_on_error(self, mock_list):
-        """GET /list_files returns 500 when Supabase listing raises an error."""
+        """GET /list_files returns 500 without leaking raw exception text."""
         response = self.client.get("/list_files")
         self.assertEqual(response.status_code, 500)
+        self.assertNotIn("DB down", response.text)
 
     @patch("core.doc_selector.create_signed_url")
     def test_get_file_success(self, mock_sign):
@@ -385,6 +454,12 @@ class TestAppEndpoints(unittest.TestCase):
         """GET /markdown/{filename} returns 400 when traversal is attempted."""
         response = self.client.get("/markdown/..invalid")
         self.assertEqual(response.status_code, 400)
+
+    @patch("app.download_bytes", side_effect=ConnectionError("Storage unreachable"))
+    def test_markdown_endpoint_returns_502_on_storage_outage(self, mock_download):
+        """GET /markdown/{filename} returns 502 when storage download fails."""
+        response = self.client.get("/markdown/sample")
+        self.assertEqual(response.status_code, 502)
 
     @patch("app.download_bytes", return_value=b"{bad json")
     def test_markdown_endpoint_returns_502_on_corrupted_json(self, mock_download):
