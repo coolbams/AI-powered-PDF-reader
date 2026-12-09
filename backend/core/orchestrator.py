@@ -144,7 +144,7 @@ def process(pdf_path: Path, filename: str, file_size: int, user_id: str) -> dict
             pdf_storage_path = f"pdfs/{user_id}/{filename}"
             extract_storage_path = f"extracts/{user_id}/{stem}.json"
 
-            upload_bytes(pdf_storage_path, pdf_path.read_bytes(), content_type="application/pdf")
+            upload_bytes(pdf_storage_path, pdf_path, content_type="application/pdf")
             uploaded_paths.append(pdf_storage_path)
             pages_bytes = json.dumps(pages_metadata, indent=2, ensure_ascii=False).encode("utf-8")
             upload_bytes(extract_storage_path, pages_bytes, content_type="application/json")

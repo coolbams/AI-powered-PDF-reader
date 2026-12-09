@@ -19,37 +19,6 @@ class Retrieval:
         client = get_supabase_client()
         normalized_doc = strip_pdf_suffix(doc_name) if doc_name else None
 
-        if normalized_doc:
-            doc_check = (
-                client.table("document_chunks")
-                .select("id")
-                .eq("user_id", user_id)
-                .eq("doc_name", normalized_doc)
-                .limit(1)
-                .execute()
-            )
-            if not doc_check.data:
-                any_check = (
-                    client.table("document_chunks")
-                    .select("id")
-                    .eq("user_id", user_id)
-                    .limit(1)
-                    .execute()
-                )
-                if not any_check.data:
-                    raise EmptyCollectionError("No documents have been uploaded yet.")
-                raise DocumentNotFoundError(f"Document '{doc_name}' not found in the collection.")
-        else:
-            any_check = (
-                client.table("document_chunks")
-                .select("id")
-                .eq("user_id", user_id)
-                .limit(1)
-                .execute()
-            )
-            if not any_check.data:
-                raise EmptyCollectionError("No documents have been uploaded yet.")
-
         query_embedding = (
             self._embed_fn(query)
             if self._embed_fn is not None
@@ -65,8 +34,32 @@ class Retrieval:
             },
         ).execute()
 
+        rows = res.data or []
+        if not rows:
+            any_check = (
+                client.table("document_chunks")
+                .select("id")
+                .eq("user_id", user_id)
+                .limit(1)
+                .execute()
+            )
+            if not any_check.data:
+                raise EmptyCollectionError("No documents have been uploaded yet.")
+            if normalized_doc:
+                doc_check = (
+                    client.table("document_chunks")
+                    .select("id")
+                    .eq("user_id", user_id)
+                    .eq("doc_name", normalized_doc)
+                    .limit(1)
+                    .execute()
+                )
+                if not doc_check.data:
+                    raise DocumentNotFoundError(f"Document '{doc_name}' not found in the collection.")
+            return []
+
         chunks = []
-        for row in res.data or []:
+        for row in rows:
             chunks.append({
                 "text": row["content"],
                 "metadata": {

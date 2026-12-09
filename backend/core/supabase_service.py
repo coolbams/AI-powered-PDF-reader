@@ -58,11 +58,11 @@ def get_supabase_client():
 
 def upload_bytes(
     storage_path: str,
-    data: bytes,
+    data: bytes | Path,
     content_type: str = "application/octet-stream",
     bucket_name: str | None = None,
 ) -> str:
-    """Uploads bytes directly to Supabase Storage at the specified path (upsert enabled)."""
+    """Uploads bytes or a local file Path to Supabase Storage at the specified path (upsert enabled)."""
     client = get_supabase_client()
     bucket = bucket_name or SUPABASE_BUCKET
     normalized_path = storage_path.lstrip("/")

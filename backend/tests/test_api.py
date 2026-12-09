@@ -152,6 +152,7 @@ class TestUploadProcess(unittest.TestCase):
             self.assertEqual(result, {"filename": "sample.pdf", "page_count": 1, "status": "processed"})
             self.assertEqual(mock_upload.call_count, 2)
             self.assertEqual(mock_upload.call_args_list[0][0][0], "pdfs/user-123/sample.pdf")
+            self.assertEqual(mock_upload.call_args_list[0][0][1], pdf_path)
             self.assertEqual(mock_upload.call_args_list[1][0][0], "extracts/user-123/sample.json")
             mock_record.assert_called_once_with(
                 user_id="user-123",
