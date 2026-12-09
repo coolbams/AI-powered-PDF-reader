@@ -10,6 +10,7 @@ import json
 import logging
 import shutil
 import tempfile
+import threading
 from pathlib import Path
 
 from fastapi import HTTPException, UploadFile
@@ -37,13 +38,16 @@ from .supabase_service import (
 
 logger = logging.getLogger(__name__)
 _retrieval = None
+_retrieval_lock = threading.Lock()
 
 
 def get_retrieval() -> Retrieval:
     """Returns the lazily-initialized Retrieval singleton."""
     global _retrieval
     if _retrieval is None:
-        _retrieval = Retrieval()
+        with _retrieval_lock:
+            if _retrieval is None:
+                _retrieval = Retrieval()
     return _retrieval
 
 

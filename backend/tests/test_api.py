@@ -329,6 +329,10 @@ class TestAppEndpoints(unittest.TestCase):
         self.assertEqual(self.client.delete("/files/sample").status_code, 401)
         self.assertEqual(self.client.get("/markdown/sample").status_code, 401)
         self.assertEqual(self.client.post("/ask/stream", json={"query": "hi"}).status_code, 401)
+        self.assertEqual(
+            self.client.post("/upload", files={"file": ("sample.pdf", b"%PDF-1.4", "application/pdf")}).status_code,
+            401,
+        )
 
     @patch("app.list_document_filenames")
     def test_list_files(self, mock_list):

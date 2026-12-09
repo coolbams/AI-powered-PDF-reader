@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 import { FileText } from "lucide-react"
-import { authFetch } from "../lib/supabase"
+import { authFetch, readErrorDetail } from "../lib/supabase"
 import { resolveCitationJump, shouldIgnoreViewerKey } from "../lib/viewerUtils"
 import ViewerToolbar from "./viewer/ViewerToolbar"
 import PdfViewer from "./viewer/PdfViewer"
@@ -89,14 +89,7 @@ export default function PDFFilereader({ activeDoc, targetPage, docVersion = 0 })
         authFetch(`/files/${encodeURIComponent(activeDoc)}`, { signal: controller.signal })
             .then(async (res) => {
                 if (!res.ok) {
-                    let message = "Could not load this PDF."
-                    try {
-                        const errData = await res.json()
-                        if (errData?.detail) message = errData.detail
-                    } catch {
-                        // ignore non-JSON error bodies
-                    }
-                    throw new Error(message)
+                    throw new Error(await readErrorDetail(res, "Could not load this PDF."))
                 }
                 return res.json()
             })

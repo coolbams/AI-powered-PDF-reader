@@ -1,5 +1,6 @@
 import os
 import logging
+import threading
 from pathlib import Path
 from dotenv import load_dotenv
 
@@ -15,6 +16,7 @@ SUPABASE_KEY = os.getenv("SUPABASE_SERVICE_ROLE_KEY") or os.getenv("SUPABASE_KEY
 SUPABASE_BUCKET = os.getenv("SUPABASE_STORAGE_BUCKET") or "pdf-reader"
 
 _supabase_client = None
+_supabase_client_lock = threading.Lock()
 
 
 def is_supabase_enabled() -> bool:
@@ -41,13 +43,15 @@ def get_supabase_client():
     require_supabase()
 
     if _supabase_client is None:
-        try:
-            from supabase import create_client
-            _supabase_client = create_client(SUPABASE_URL, SUPABASE_KEY)
-            logger.info("Connected to Supabase client successfully.")
-        except Exception as e:
-            logger.exception("Failed to initialize Supabase client: %s", e)
-            raise
+        with _supabase_client_lock:
+            if _supabase_client is None:
+                try:
+                    from supabase import create_client
+                    _supabase_client = create_client(SUPABASE_URL, SUPABASE_KEY)
+                    logger.info("Connected to Supabase client successfully.")
+                except Exception as e:
+                    logger.exception("Failed to initialize Supabase client: %s", e)
+                    raise
 
     return _supabase_client
 

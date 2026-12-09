@@ -6,6 +6,7 @@ returning per-page JSON metadata and LangChain-compatible chunk dicts in memory.
 
 import logging
 import os
+import threading
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -23,18 +24,21 @@ DEFAULT_LLAMA_PARSE_TIER = "cost_effective"
 DEFAULT_LLAMA_PARSE_VERSION = "latest"
 
 _llama_client = None
+_llama_client_lock = threading.Lock()
 
 
 def get_llama_client() -> LlamaCloud:
     """Returns the lazily-initialized LlamaCloud singleton using LLAMA_CLOUD_API_KEY."""
     global _llama_client
     if _llama_client is None:
-        api_key = os.getenv("LLAMA_CLOUD_API_KEY")
-        if not api_key or "your-llama-cloud" in api_key:
-            raise ConfigurationError(
-                "LLAMA_CLOUD_API_KEY is not configured. Please set it in your .env file."
-            )
-        _llama_client = LlamaCloud(api_key=api_key)
+        with _llama_client_lock:
+            if _llama_client is None:
+                api_key = os.getenv("LLAMA_CLOUD_API_KEY")
+                if not api_key or "your-llama-cloud" in api_key:
+                    raise ConfigurationError(
+                        "LLAMA_CLOUD_API_KEY is not configured. Please set it in your .env file."
+                    )
+                _llama_client = LlamaCloud(api_key=api_key)
     return _llama_client
 
 
