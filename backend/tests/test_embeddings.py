@@ -162,6 +162,27 @@ class TestEmbeddings(unittest.TestCase):
         _, deleted_ids = mock_table.delete.return_value.eq.return_value.in_.call_args[0]
         self.assertEqual(sorted(deleted_ids), ["user-123_big_doc_page2_chunk1", "user-123_big_doc_page3_chunk2"])
 
+    @patch("core.embeddings.DELETE_BATCH_SIZE", 2)
+    @patch("core.embeddings.get_supabase_client")
+    @patch("core.embeddings.embed_texts", return_value=[[0.1]])
+    def test_reupload_batches_obsolete_chunk_deletes_with_delete_batch_size(
+        self, mock_embed_texts, mock_get_client
+    ):
+        obsolete = [f"user-123_doc_page{i}_chunk{i}" for i in range(1, 6)]
+        mock_client, mock_table = _mock_supabase_with_existing(
+            ["user-123_doc_page1_chunk0", *obsolete]
+        )
+        mock_get_client.return_value = mock_client
+
+        embed([{"text": "Only chunk", "metadata": {"page_number": 1}}], "doc", user_id="user-123")
+
+        in_calls = mock_table.delete.return_value.eq.return_value.in_.call_args_list
+        self.assertEqual(len(in_calls), 3)
+        batch_sizes = [len(call.args[1]) for call in in_calls]
+        self.assertEqual(batch_sizes, [2, 2, 1])
+        deleted_all = [cid for call in in_calls for cid in call.args[1]]
+        self.assertEqual(sorted(deleted_all), sorted(obsolete))
+
 
 if __name__ == "__main__":
     unittest.main()

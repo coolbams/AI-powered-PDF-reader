@@ -7,7 +7,7 @@ import PdfViewer from "./viewer/PdfViewer"
 import MarkdownViewer from "./viewer/MarkdownViewer"
 
 // This component coordinates the middle panel (toolbar + PDF/Markdown views).
-export default function PDFFilereader({ activeDoc, targetPage }) {
+export default function PDFFilereader({ activeDoc, targetPage, docVersion = 0 }) {
     const [viewMode, setViewMode] = useState("pdf")
     const [scrollMode, setScrollMode] = useState("vertical")
     const [numPages, setNumPages] = useState(0)
@@ -62,7 +62,7 @@ export default function PDFFilereader({ activeDoc, targetPage }) {
         }
     }, [scrollMode, viewMode, markProgrammaticScroll])
 
-    // Reset coordinator state whenever a new document is selected
+    // Reset coordinator state whenever a new document is selected or re-uploaded
     useEffect(() => {
         if (programmaticTimeoutRef.current) {
             clearTimeout(programmaticTimeoutRef.current)
@@ -80,7 +80,7 @@ export default function PDFFilereader({ activeDoc, targetPage }) {
             viewerRef.current.scrollTop = 0
             viewerRef.current.scrollLeft = 0
         }
-    }, [activeDoc])
+    }, [activeDoc, docVersion])
 
     // Fetch a short-lived signed URL for the selected PDF
     useEffect(() => {
@@ -113,7 +113,7 @@ export default function PDFFilereader({ activeDoc, targetPage }) {
                 }
             })
         return () => controller.abort()
-    }, [activeDoc])
+    }, [activeDoc, docVersion])
 
     const handleMarkdownStateChange = useCallback(({ loading, pageCount }) => {
         setMarkdownState({ loading, pageCount })
@@ -314,6 +314,7 @@ export default function PDFFilereader({ activeDoc, targetPage }) {
                         {/* Keep PDF Document mounted across PDF <-> Markdown toggles to avoid re-fetching */}
                         <PdfViewer
                             activeDoc={activeDoc}
+                            docVersion={docVersion}
                             fileUrl={pdfUrl}
                             urlError={pdfUrlError}
                             isVisible={viewMode === "pdf"}
@@ -327,6 +328,7 @@ export default function PDFFilereader({ activeDoc, targetPage }) {
                         />
                         <MarkdownViewer
                             activeDoc={activeDoc}
+                            docVersion={docVersion}
                             isActive={viewMode === "markdown"}
                             scrollMode={scrollMode}
                             pageNumber={pageNumber}

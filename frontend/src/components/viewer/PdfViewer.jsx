@@ -60,6 +60,7 @@ const PdfPageSlot = memo(function PdfPageSlot({ pageNumber, width, defaultAspect
 
 export default function PdfViewer({
     activeDoc,
+    docVersion = 0,
     fileUrl,
     urlError = "",
     isVisible,
@@ -83,7 +84,7 @@ export default function PdfViewer({
         setLoadProgress(null)
         setDefaultAspectRatio(DEFAULT_ASPECT_RATIO)
         setVisiblePdfPages(new Set([1, 2, 3]))
-    }, [activeDoc])
+    }, [activeDoc, docVersion])
 
     // Shared visibility observer for lazy/windowed PDF page rendering in vertical mode
     useEffect(() => {
@@ -143,7 +144,7 @@ export default function PdfViewer({
                 <p className="text-sm text-gray-400 my-8 text-center">Loading PDF...</p>
             ) : (
             <Document
-                key={activeDoc}
+                key={`${activeDoc}-${docVersion}`}
                 file={fileUrl}
                 suspense={false}
                 onLoadProgress={({ loaded, total }) => setLoadProgress({ loaded, total })}

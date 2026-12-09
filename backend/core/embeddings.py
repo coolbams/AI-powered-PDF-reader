@@ -3,6 +3,7 @@ from .inference_client import embed_texts
 from .supabase_service import get_supabase_client
 
 UPSERT_BATCH_SIZE = 100
+DELETE_BATCH_SIZE = 25
 EXISTING_IDS_PAGE_SIZE = 1000
 
 
@@ -81,7 +82,7 @@ def embed(chunks: list[dict], filename: str, user_id: str) -> None:
             client.table("document_chunks").upsert(batch, on_conflict="id").execute()
 
         obsolete_ids = list(existing_ids - set(ids))
-        for batch_ids in _iter_batches(obsolete_ids, UPSERT_BATCH_SIZE):
+        for batch_ids in _iter_batches(obsolete_ids, DELETE_BATCH_SIZE):
             client.table("document_chunks").delete().eq("user_id", user_id).in_("id", batch_ids).execute()
 
     except Exception as e:

@@ -69,7 +69,7 @@ const ChatMessage = memo(function ChatMessage({ message, isStreaming, onJumpToPa
     )
 })
 
-export default function ChatbotPane({ activeDoc, onJumpToPage, isCollapsed = false, onToggleCollapse }) {
+export default function ChatbotPane({ activeDoc, docVersion = 0, onJumpToPage, isCollapsed = false, onToggleCollapse }) {
     const [messages, setMessages] = useState([])
     const [draft, setDraft] = useState("")
     const [isLoading, setIsLoading] = useState(false)
@@ -87,7 +87,7 @@ export default function ChatbotPane({ activeDoc, onJumpToPage, isCollapsed = fal
         shouldAutoScrollRef.current = true
 
         return () => requestControllerRef.current?.abort()
-    }, [activeDoc])
+    }, [activeDoc, docVersion])
 
     useEffect(() => {
         if (!isCollapsed && shouldAutoScrollRef.current) {

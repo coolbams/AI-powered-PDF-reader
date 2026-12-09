@@ -18,7 +18,7 @@ function formatCooldown(seconds) {
 // 2. see all files already uploaded
 // 3. click a file to select it as the active document or delete it
 
-export default function UploadSidebar({ activeDoc, onSelectDoc, isCollapsed = false, onToggleCollapse }) {
+export default function UploadSidebar({ activeDoc, onSelectDoc, onDocUploaded, isCollapsed = false, onToggleCollapse }) {
     const [files, setFiles] = useState([])
     const [isLoading, setIsLoading] = useState(true)
     const fileInputRef = useRef(null)
@@ -85,7 +85,19 @@ export default function UploadSidebar({ activeDoc, onSelectDoc, isCollapsed = fa
             })
 
             if (res.ok) {
+                let uploadedDoc = null
+                try {
+                    const data = await res.json()
+                    if (data?.filename) {
+                        uploadedDoc = data.filename.replace(/(\.pdf)+$/i, "")
+                    }
+                } catch {
+                    // ignore non-JSON bodies
+                }
                 await fetchFiles()
+                if (uploadedDoc) {
+                    onDocUploaded?.(uploadedDoc)
+                }
             } else {
                 let message = "Failed to upload file."
                 try {

@@ -2,9 +2,11 @@ import { useEffect, useMemo, useRef, useState } from "react"
 import { marked } from "marked"
 import DOMPurify from "dompurify"
 import { authFetch } from "../../lib/supabase"
+import { getMaxPageNumber } from "../../lib/viewerUtils"
 
 export default function MarkdownViewer({
     activeDoc,
+    docVersion = 0,
     isActive,
     scrollMode,
     pageNumber,
@@ -13,20 +15,23 @@ export default function MarkdownViewer({
     const [markdownPages, setMarkdownPages] = useState([])
     const [markdownLoading, setMarkdownLoading] = useState(false)
     const loadedMarkdownDocRef = useRef(null)
+    const docKey = activeDoc ? `${activeDoc}::${docVersion}` : null
 
     useEffect(() => {
         loadedMarkdownDocRef.current = null
         setMarkdownPages([])
         setMarkdownLoading(false)
-    }, [activeDoc])
+    }, [docKey])
+
+    const maxPageNumber = useMemo(() => getMaxPageNumber(markdownPages), [markdownPages])
 
     useEffect(() => {
-        onStateChange?.({ loading: markdownLoading, pageCount: markdownPages.length })
-    }, [markdownLoading, markdownPages.length, onStateChange])
+        onStateChange?.({ loading: markdownLoading, pageCount: maxPageNumber })
+    }, [markdownLoading, maxPageNumber, onStateChange])
 
     useEffect(() => {
         if (!isActive || !activeDoc) return
-        if (loadedMarkdownDocRef.current === activeDoc) return
+        if (loadedMarkdownDocRef.current === docKey) return
 
         const controller = new AbortController()
         setMarkdownLoading(true)
@@ -40,7 +45,7 @@ export default function MarkdownViewer({
             .then((data) => {
                 if (!controller.signal.aborted) {
                     const pages = data.pages || []
-                    loadedMarkdownDocRef.current = activeDoc
+                    loadedMarkdownDocRef.current = docKey
                     setMarkdownPages(pages)
                 }
             })
@@ -57,7 +62,7 @@ export default function MarkdownViewer({
         return () => {
             controller.abort()
         }
-    }, [isActive, activeDoc])
+    }, [isActive, activeDoc, docKey])
 
     const sanitizedMarkdownPages = useMemo(
         () =>

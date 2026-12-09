@@ -1,4 +1,12 @@
 /**
+ * Returns the highest page_number present in a parsed Markdown pages array.
+ */
+export function getMaxPageNumber(pages) {
+    if (!Array.isArray(pages)) return 0
+    return pages.reduce((max, page) => Math.max(max, Number(page?.page_number) || 0), 0)
+}
+
+/**
  * Resolves whether a citation jump target can be executed now, returning the
  * target page number or null if the viewer isn't ready or the target is invalid.
  */

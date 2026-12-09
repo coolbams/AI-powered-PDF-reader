@@ -64,6 +64,7 @@ function loadInitialCollapsed() {
 export default function ThreeBodiedPane({ activeDoc, onSelectDoc }) {
     // targetPage tracks page jump requests triggered from citation clicks in ChatbotPane.
     const [targetPage, setTargetPage] = useState(null);
+    const [docVersion, setDocVersion] = useState(0);
     const [sizes, setSizes] = useState(loadInitialSizes);
     const [collapsed, setCollapsed] = useState(loadInitialCollapsed);
     const [activeHandle, setActiveHandle] = useState(null);
@@ -247,6 +248,16 @@ export default function ThreeBodiedPane({ activeDoc, onSelectDoc }) {
         setTargetPage(null);
     };
 
+    const handleDocUploaded = useCallback(
+        (uploadedDoc) => {
+            if (activeDoc && uploadedDoc === activeDoc) {
+                setDocVersion((v) => v + 1);
+                setTargetPage(null);
+            }
+        },
+        [activeDoc]
+    );
+
     // Triggered when a user clicks a citation badge in ChatbotPane
     const handleJumpToPage = (page) => {
         setTargetPage({ page, timestamp: Date.now() });
@@ -266,6 +277,7 @@ export default function ThreeBodiedPane({ activeDoc, onSelectDoc }) {
                 <UploadSidebar
                     activeDoc={activeDoc}
                     onSelectDoc={handleSelectDoc}
+                    onDocUploaded={handleDocUploaded}
                     isCollapsed={collapsed.left}
                     onToggleCollapse={() => toggleCollapse("left")}
                 />
@@ -312,7 +324,7 @@ export default function ThreeBodiedPane({ activeDoc, onSelectDoc }) {
                         </div>
                     }
                 >
-                    <PDFFilereader activeDoc={activeDoc} targetPage={targetPage} />
+                    <PDFFilereader activeDoc={activeDoc} targetPage={targetPage} docVersion={docVersion} />
                 </Suspense>
             </div>
 
@@ -355,6 +367,7 @@ export default function ThreeBodiedPane({ activeDoc, onSelectDoc }) {
             >
                 <ChatbotPane
                     activeDoc={activeDoc}
+                    docVersion={docVersion}
                     onJumpToPage={handleJumpToPage}
                     isCollapsed={collapsed.right}
                     onToggleCollapse={() => toggleCollapse("right")}
