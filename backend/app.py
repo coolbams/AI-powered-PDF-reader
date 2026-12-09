@@ -8,7 +8,7 @@ from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, Field, field_validator
 from applog import setup_logging
 from applog.middleware import RequestLoggingMiddleware
 
@@ -40,15 +40,21 @@ setup_logging(level="INFO", log_dir="logs")
 logger = logging.getLogger(__name__)
 
 
+MAX_QUERY_LENGTH = 4000
+MAX_DOC_NAME_LENGTH = 255
+MAX_HISTORY_MESSAGES = 40
+MAX_HISTORY_CONTENT_LENGTH = 20000
+
+
 class HistoryMessage(BaseModel):
     role: Literal["user", "assistant"]
-    content: str
+    content: str = Field(max_length=MAX_HISTORY_CONTENT_LENGTH)
 
 
 class AskRequest(BaseModel):
-    query: str
-    doc_name: str | None = None
-    history: list[HistoryMessage] | None = None
+    query: str = Field(max_length=MAX_QUERY_LENGTH)
+    doc_name: str | None = Field(default=None, max_length=MAX_DOC_NAME_LENGTH)
+    history: list[HistoryMessage] | None = Field(default=None, max_length=MAX_HISTORY_MESSAGES)
 
     @field_validator("query")
     @classmethod

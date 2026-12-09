@@ -36,13 +36,16 @@ class UserRateLimiter:
         self._chats: dict[str, list[float]] = {}
 
     def _prune_stale_uploads(self, now: float) -> None:
-        stale = [
-            uid
-            for uid, stamps in self._uploads.items()
-            if not stamps or now - stamps[-1] >= UPLOAD_TIMEOUT_SECONDS
-        ]
-        for uid in stale:
-            del self._uploads[uid]
+        for uid in list(self._uploads):
+            stamps = self._uploads[uid]
+            if not stamps or now - stamps[-1] >= UPLOAD_TIMEOUT_SECONDS:
+                del self._uploads[uid]
+            elif len(stamps) < UPLOAD_MAX_COUNT:
+                fresh = [t for t in stamps if now - t < UPLOAD_TIMEOUT_SECONDS]
+                if fresh:
+                    self._uploads[uid] = fresh
+                else:
+                    del self._uploads[uid]
 
     def reserve_upload(self, user_id: str) -> None:
         """Checks upload cooldown/cap and marks user_id as having an upload in flight."""

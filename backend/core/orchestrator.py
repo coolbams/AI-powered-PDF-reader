@@ -16,7 +16,7 @@ from fastapi import HTTPException, UploadFile
 
 from .embeddings import embed
 from .exceptions import ConfigurationError, DocumentNotFoundError, EmptyCollectionError
-from .filenames import ensure_pdf_filename, strip_pdf_suffix
+from .filenames import ensure_pdf_filename, reject_path_traversal, strip_pdf_suffix
 from .generate import stream_response
 from .parser import parse_pdf
 from .prompt_builder import build_prompt
@@ -52,9 +52,10 @@ def validate(file: UploadFile, header: bytes | None = None) -> None:
     if not file.filename or not file.filename.lower().endswith(".pdf"):
         raise HTTPException(status_code=400, detail="Only PDF files are accepted")
     raw_name = Path(file.filename).name
-    stem = raw_name[:-4]
+    stem = strip_pdf_suffix(raw_name)
     if not stem.strip() or stem.strip() in {".", ".."} or ".." in raw_name:
         raise HTTPException(status_code=400, detail="Invalid PDF filename")
+    reject_path_traversal(raw_name)
     if header is not None and not header.startswith(PDF_MAGIC_BYTES):
         raise HTTPException(
             status_code=400,

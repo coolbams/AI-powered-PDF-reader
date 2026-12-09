@@ -87,6 +87,21 @@ class TestUploadSave(unittest.TestCase):
             finally:
                 shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_upload_normalizes_repeated_pdf_suffixes(self):
+        """Repeated .pdf.pdf extensions collapse to a single .pdf on save()."""
+        upload = self.ChunkedUpload(b"%PDF-1.4")
+        upload.filename = "notes.pdf.pdf"
+        tmp = Path(tempfile.mkdtemp())
+
+        with patch("core.orchestrator.tempfile.mkdtemp", return_value=str(tmp)):
+            try:
+                pdf_path, filename, size = asyncio.run(save(upload))
+                self.assertEqual(filename, "notes.pdf")
+                self.assertEqual(pdf_path, tmp / "notes.pdf")
+                self.assertEqual(size, 8)
+            finally:
+                shutil.rmtree(tmp, ignore_errors=True)
+
 
 class TestUploadProcess(unittest.TestCase):
     @patch("core.orchestrator.get_document_record", return_value=None)
@@ -321,11 +336,17 @@ class TestAppEndpoints(unittest.TestCase):
 
     def test_upload_rejects_empty_or_invalid_pdf_stem(self):
         """POST /upload rejects empty or dot-only PDF stems."""
-        for bad_name in (".pdf", "  .pdf", "..pdf"):
+        for bad_name in (".pdf", "  .pdf", ".pdf.pdf", "..pdf"):
             files = {"file": (bad_name, b"%PDF-1.4", "application/pdf")}
             response = self.client.post("/upload", files=files)
             self.assertEqual(response.status_code, 400)
             self.assertIn("Invalid PDF filename", response.text)
+
+    def test_upload_rejects_backslash_in_filename(self):
+        """POST /upload rejects filenames containing backslashes."""
+        files = {"file": ("dir\\evil.pdf", b"%PDF-1.4", "application/pdf")}
+        response = self.client.post("/upload", files=files)
+        self.assertEqual(response.status_code, 400)
 
     def test_upload_rejects_empty_file(self):
         """POST /upload rejects empty files."""
@@ -420,6 +441,20 @@ class TestAppEndpoints(unittest.TestCase):
             {"query": "   "},
         ]
         for payload in bad_payloads:
+            response = self.client.post("/ask/stream", json=payload)
+            self.assertEqual(response.status_code, 422)
+        mock_stream.assert_not_called()
+
+    @patch("app.orchestrator.stream_query")
+    def test_ask_stream_rejects_oversized_fields(self, mock_stream):
+        """POST /ask/stream rejects oversized query, doc_name, history length, and history content."""
+        oversized_payloads = [
+            {"query": "a" * 4001},
+            {"query": "hi", "doc_name": "d" * 256},
+            {"query": "hi", "history": [{"role": "user", "content": "x"}] * 41},
+            {"query": "hi", "history": [{"role": "assistant", "content": "y" * 20001}]},
+        ]
+        for payload in oversized_payloads:
             response = self.client.post("/ask/stream", json=payload)
             self.assertEqual(response.status_code, 422)
         mock_stream.assert_not_called()

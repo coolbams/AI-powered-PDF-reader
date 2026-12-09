@@ -107,7 +107,7 @@ export default function ChatbotPane({ activeDoc, onJumpToPage, isCollapsed = fal
         const query = draft.trim()
         if (!activeDoc || !query || isLoading) return
 
-        const history = messages.map(({ role, content }) => ({ role, content }))
+        const history = messages.slice(-40).map(({ role, content }) => ({ role, content }))
         const userMessage = {
             id: crypto.randomUUID(),
             role: "user",

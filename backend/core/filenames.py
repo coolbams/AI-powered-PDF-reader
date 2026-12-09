@@ -12,9 +12,11 @@ def reject_path_traversal(filename: str) -> None:
 
 
 def strip_pdf_suffix(filename: str) -> str:
-    """Returns the basename without a trailing case-insensitive .pdf extension."""
+    """Returns the basename without trailing case-insensitive .pdf extension(s)."""
     safe = Path(filename).name
-    return safe[:-4] if safe.lower().endswith(".pdf") else safe
+    while safe.lower().endswith(".pdf"):
+        safe = safe[:-4]
+    return safe
 
 
 def ensure_pdf_filename(filename: str) -> str:
