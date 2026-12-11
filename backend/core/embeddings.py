@@ -50,41 +50,36 @@ def _fetch_existing_chunk_ids(client, doc_name: str, user_id: str) -> set[str]:
 
 def embed(chunks: list[dict], filename: str, user_id: str) -> None:
     """Generates embeddings via the inference service and stores them in Supabase pgvector."""
-    try:
-        if not chunks:
-            return
+    if not chunks:
+        return
 
-        stem = strip_pdf_suffix(filename)
-        document_filename = ensure_pdf_filename(filename)
+    stem = strip_pdf_suffix(filename)
+    document_filename = ensure_pdf_filename(filename)
 
-        texts = [chunk["text"] for chunk in chunks]
-        ids = generate_ids(chunks, stem, user_id=user_id)
-        embeddings = embed_texts(texts, mode="document")
+    texts = [chunk["text"] for chunk in chunks]
+    ids = generate_ids(chunks, stem, user_id=user_id)
+    embeddings = embed_texts(texts, mode="document")
 
-        client = get_supabase_client()
-        existing_ids = _fetch_existing_chunk_ids(client, stem, user_id)
+    client = get_supabase_client()
+    existing_ids = _fetch_existing_chunk_ids(client, stem, user_id)
 
-        rows = [
-            {
-                "id": chunk_id,
-                "user_id": user_id,
-                "document_filename": document_filename,
-                "doc_name": stem,
-                "page_number": chunk["metadata"]["page_number"],
-                "chunk_index": idx,
-                "content": chunk["text"],
-                "embedding": embedding,
-            }
-            for idx, (chunk_id, chunk, embedding) in enumerate(zip(ids, chunks, embeddings))
-        ]
+    rows = [
+        {
+            "id": chunk_id,
+            "user_id": user_id,
+            "document_filename": document_filename,
+            "doc_name": stem,
+            "page_number": chunk["metadata"]["page_number"],
+            "chunk_index": idx,
+            "content": chunk["text"],
+            "embedding": embedding,
+        }
+        for idx, (chunk_id, chunk, embedding) in enumerate(zip(ids, chunks, embeddings))
+    ]
 
-        for batch in _iter_batches(rows, UPSERT_BATCH_SIZE):
-            client.table("document_chunks").upsert(batch, on_conflict="id").execute()
+    for batch in _iter_batches(rows, UPSERT_BATCH_SIZE):
+        client.table("document_chunks").upsert(batch, on_conflict="id").execute()
 
-        obsolete_ids = list(existing_ids - set(ids))
-        for batch_ids in _iter_batches(obsolete_ids, DELETE_BATCH_SIZE):
-            client.table("document_chunks").delete().eq("user_id", user_id).in_("id", batch_ids).execute()
-
-    except Exception as e:
-        print(f"Error during embedding: {e}")
-        raise
+    obsolete_ids = list(existing_ids - set(ids))
+    for batch_ids in _iter_batches(obsolete_ids, DELETE_BATCH_SIZE):
+        client.table("document_chunks").delete().eq("user_id", user_id).in_("id", batch_ids).execute()

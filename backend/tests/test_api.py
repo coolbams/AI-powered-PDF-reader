@@ -2,6 +2,7 @@ import asyncio
 import json
 import shutil
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import patch, MagicMock
@@ -9,7 +10,7 @@ from fastapi.testclient import TestClient
 from fastapi import HTTPException
 
 from app import app
-from core.auth import get_current_user
+from core.auth import get_current_user, get_verified_current_user
 from core.exceptions import ConfigurationError, UnextractableDocumentError
 from core.orchestrator import process, save
 from core.rate_limit import rate_limiter
@@ -309,6 +310,7 @@ class TestAppEndpoints(unittest.TestCase):
 
     def setUp(self):
         app.dependency_overrides[get_current_user] = lambda: self.user_id
+        app.dependency_overrides[get_verified_current_user] = lambda: self.user_id
         rate_limiter.reset()
 
     def tearDown(self):
@@ -594,22 +596,77 @@ class TestAppEndpoints(unittest.TestCase):
 
     @patch("app.delete_user_account", side_effect=RuntimeError("internal stack"))
     def test_delete_account_returns_502_on_supabase_error(self, mock_delete_account):
-        """DELETE /account returns 502 without leaking internal error details."""
+        """DELETE /account returns 502 without leaking internal error details and releases lock."""
         response = self.client.delete("/account")
         self.assertEqual(response.status_code, 502)
         self.assertNotIn("internal stack", response.text)
+
+        # Retry is not stuck behind a stale deletion lock
+        retry = self.client.delete("/account")
+        self.assertEqual(retry.status_code, 502)
+
+    @patch("app.delete_user_account")
+    def test_upload_returns_409_while_account_deletion_in_progress(self, mock_delete_account):
+        """POST /upload returns 409 when account deletion is currently in progress."""
+        rate_limiter.reserve_account_deletion(self.user_id)
+        try:
+            files = {"file": ("ok.pdf", b"%PDF-1.4", "application/pdf")}
+            response = self.client.post("/upload", files=files)
+            self.assertEqual(response.status_code, 409)
+        finally:
+            rate_limiter.finish_account_deletion(self.user_id, deleted=False)
+
+    def test_upload_cancellation_during_process_keeps_lock_until_thread_finishes(self):
+        """Client disconnect mid-process keeps in-flight lock until worker thread completes."""
+        from app import upload
+
+        started = threading.Event()
+        allow_finish = threading.Event()
+        finished = threading.Event()
+
+        def slow_process(pdf_path, filename, file_size, user_id):
+            started.set()
+            allow_finish.wait(timeout=5)
+            finished.set()
+            return {"filename": filename, "page_count": 1, "status": "processed"}
+
+        async def run_scenario():
+            with patch("app.orchestrator.save", return_value=(Path("/tmp/slow.pdf"), "slow.pdf", 10)), \
+                 patch("app.orchestrator.process", side_effect=slow_process):
+                task = asyncio.create_task(upload(file=MagicMock(), user_id=self.user_id))
+                while not started.is_set():
+                    await asyncio.sleep(0.01)
+
+                task.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await task
+
+                self.assertTrue(rate_limiter.has_in_flight_upload(self.user_id))
+                allow_finish.set()
+                while not finished.is_set():
+                    await asyncio.sleep(0.01)
+                # Let the worker thread's finally block release the lock
+                for _ in range(50):
+                    if not rate_limiter.has_in_flight_upload(self.user_id):
+                        break
+                    await asyncio.sleep(0.01)
+
+        asyncio.run(run_scenario())
+        self.assertFalse(rate_limiter.has_in_flight_upload(self.user_id))
+        # Completed upload still counts toward cooldown
+        files = {"file": ("ok.pdf", b"%PDF-1.4", "application/pdf")}
+        self.assertEqual(self.client.post("/upload", files=files).status_code, 429)
 
 
 class TestStreamQueryCitations(unittest.TestCase):
     @patch("core.orchestrator.stream_response", return_value=iter(["Answer"]))
     @patch("core.orchestrator.rerank")
-    @patch("core.orchestrator.get_retrieval")
+    @patch("core.orchestrator.search", return_value=[])
     def test_stream_query_deduplicates_source_pages_preserving_order(
-        self, mock_get_retrieval, mock_rerank, mock_stream_resp
+        self, mock_search, mock_rerank, mock_stream_resp
     ):
         from core.orchestrator import stream_query
 
-        mock_get_retrieval.return_value.search.return_value = []
         mock_rerank.return_value = [
             {"text": "a", "metadata": {"page_number": 55}},
             {"text": "b", "metadata": {"page_number": 31}},

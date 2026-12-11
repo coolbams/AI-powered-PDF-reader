@@ -258,8 +258,6 @@ def delete_document_record(filename: str, user_id: str) -> bool:
             return False
 
         target_filename = doc.get("filename") or filename
-        client.table("documents").delete().eq("user_id", user_id).eq("filename", target_filename).execute()
-
         storage_paths = [
             doc.get("file_path"),
             doc.get("json_extract_path"),
@@ -267,12 +265,14 @@ def delete_document_record(filename: str, user_id: str) -> bool:
         valid_paths = [p for p in storage_paths if p]
         if valid_paths and not delete_storage_files(valid_paths):
             logger.error(
-                "Deleted DB record for '%s' (user %s) but failed to remove storage files %s",
+                "Failed to remove storage files %s for '%s' (user %s); keeping DB record for retry",
+                valid_paths,
                 target_filename,
                 user_id,
-                valid_paths,
             )
             raise RuntimeError(f"Failed to delete storage assets for '{target_filename}'.")
+
+        client.table("documents").delete().eq("user_id", user_id).eq("filename", target_filename).execute()
 
         return True
     except Exception as e:

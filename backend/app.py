@@ -2,6 +2,7 @@ import asyncio
 import json
 import logging
 import os
+import shutil
 from typing import Literal
 
 from dotenv import load_dotenv
@@ -14,7 +15,7 @@ from applog.middleware import RequestLoggingMiddleware
 
 try:
     from core import orchestrator
-    from core.auth import get_current_user
+    from core.auth import get_current_user, get_verified_current_user
     from core.doc_selector import set_document
     from core.exceptions import ConfigurationError
     from core.filenames import reject_path_traversal, strip_pdf_suffix
@@ -27,7 +28,7 @@ try:
     )
 except ImportError:
     from backend.core import orchestrator
-    from backend.core.auth import get_current_user
+    from backend.core.auth import get_current_user, get_verified_current_user
     from backend.core.doc_selector import set_document
     from backend.core.exceptions import ConfigurationError
     from backend.core.filenames import reject_path_traversal, strip_pdf_suffix
@@ -95,14 +96,31 @@ def home():
 async def upload(file: UploadFile = File(...), user_id: str = Depends(get_current_user)):
     """Streams the uploaded PDF to a temp directory, parses/embeds it, and uploads to Supabase."""
     rate_limiter.reserve_upload(user_id)
-    succeeded = False
+    pdf_path = None
+    thread_started = False
+
+    def _run_process(path, fname, fsize):
+        succeeded = False
+        try:
+            result = orchestrator.process(path, fname, fsize, user_id)
+            succeeded = True
+            return result
+        finally:
+            rate_limiter.finish_upload(user_id, succeeded=succeeded)
+
     try:
         pdf_path, filename, file_size = await orchestrator.save(file)
-        result = await asyncio.to_thread(orchestrator.process, pdf_path, filename, file_size, user_id)
-        succeeded = True
-        return result
-    finally:
-        rate_limiter.finish_upload(user_id, succeeded=succeeded)
+        loop = asyncio.get_running_loop()
+        fut = loop.run_in_executor(None, _run_process, pdf_path, filename, file_size)
+        fut.add_done_callback(lambda f: f.exception() if not f.cancelled() else None)
+        thread_started = True
+        return await asyncio.shield(fut)
+    except BaseException:
+        if not thread_started:
+            if pdf_path is not None:
+                shutil.rmtree(pdf_path.parent, ignore_errors=True)
+            rate_limiter.finish_upload(user_id, succeeded=False)
+        raise
 
 
 @app.post("/ask/stream")
@@ -174,22 +192,19 @@ def get_extracted_markdown(filename: str, user_id: str = Depends(get_current_use
 
 
 @app.delete("/account")
-def delete_account(user_id: str = Depends(get_current_user)):
+def delete_account(user_id: str = Depends(get_verified_current_user)):
     """Deletes the authenticated user's storage assets, cascaded DB rows, and auth account."""
-    if rate_limiter.has_in_flight_upload(user_id):
-        raise HTTPException(
-            status_code=409,
-            detail="Cannot delete account while an upload is in progress. Please wait and try again.",
-        )
-
+    rate_limiter.reserve_account_deletion(user_id)
+    deleted = False
     try:
         delete_user_account(user_id)
+        deleted = True
+        return {"status": "deleted"}
     except ConfigurationError:
         logger.exception("Auth/storage service not configured while deleting account '%s'", user_id)
         raise HTTPException(status_code=500, detail="Account deletion service is not configured.")
     except Exception:
         logger.exception("Failed to delete account for user '%s'", user_id)
         raise HTTPException(status_code=502, detail="Failed to delete account. Please try again.")
-
-    rate_limiter.clear_user(user_id)
-    return {"status": "deleted"}
+    finally:
+        rate_limiter.finish_account_deletion(user_id, deleted=deleted)

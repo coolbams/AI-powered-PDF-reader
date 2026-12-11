@@ -1,8 +1,8 @@
 import { createClient } from "@supabase/supabase-js"
-import { API_BASE_URL } from "../config"
+import { API_BASE_URL } from "../config.js"
 
-const supabaseUrl = import.meta.env.VITE_SUPABASE_URL
-const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY
+const supabaseUrl = import.meta.env?.VITE_SUPABASE_URL
+const supabaseAnonKey = import.meta.env?.VITE_SUPABASE_ANON_KEY
 
 export const isSupabaseConfigured = Boolean(
     supabaseUrl &&
@@ -14,19 +14,73 @@ export const isSupabaseConfigured = Boolean(
 export const supabase = isSupabaseConfigured ? createClient(supabaseUrl, supabaseAnonKey) : null
 
 /**
- * Wraps fetch with the current Supabase session's Bearer token.
+ * Builds a fetch wrapper that attaches the current Supabase Bearer token,
+ * refreshes once on 401 (deduplicating concurrent refreshes), and signs out
+ * locally if the session cannot be refreshed or the retry still returns 401.
  */
-export async function authFetch(path, options = {}) {
-    const headers = new Headers(options.headers || {})
-    if (supabase) {
-        const { data } = await supabase.auth.getSession()
-        const token = data?.session?.access_token
-        if (token) {
-            headers.set("Authorization", `Bearer ${token}`)
+export function createAuthFetch({
+    apiBaseUrl = API_BASE_URL,
+    supabaseClient = supabase,
+    fetchImpl = fetch,
+} = {}) {
+    let activeRefreshPromise = null
+
+    const refreshAccessToken = () => {
+        if (!supabaseClient) return Promise.resolve(null)
+        if (!activeRefreshPromise) {
+            activeRefreshPromise = Promise.resolve(supabaseClient.auth.refreshSession())
+                .then(({ data, error }) => (error ? null : data?.session?.access_token ?? null))
+                .catch(() => null)
+                .finally(() => {
+                    activeRefreshPromise = null
+                })
+        }
+        return activeRefreshPromise
+    }
+
+    const signOutLocally = async () => {
+        if (!supabaseClient) return
+        try {
+            await supabaseClient.auth.signOut({ scope: "local" })
+        } catch {
+            // ignore local sign-out errors
         }
     }
-    return fetch(`${API_BASE_URL}${path}`, { ...options, headers })
+
+    return async function authFetch(path, options = {}) {
+        const headers = new Headers(options.headers || {})
+        let initialToken = null
+
+        if (supabaseClient) {
+            const { data } = await supabaseClient.auth.getSession()
+            initialToken = data?.session?.access_token ?? null
+            if (initialToken) {
+                headers.set("Authorization", `Bearer ${initialToken}`)
+            }
+        }
+
+        const res = await fetchImpl(`${apiBaseUrl}${path}`, { ...options, headers })
+        if (res.status !== 401 || !supabaseClient) {
+            return res
+        }
+
+        const refreshedToken = await refreshAccessToken()
+        if (!refreshedToken || refreshedToken === initialToken) {
+            await signOutLocally()
+            return res
+        }
+
+        const retryHeaders = new Headers(options.headers || {})
+        retryHeaders.set("Authorization", `Bearer ${refreshedToken}`)
+        const retryRes = await fetchImpl(`${apiBaseUrl}${path}`, { ...options, headers: retryHeaders })
+        if (retryRes.status === 401) {
+            await signOutLocally()
+        }
+        return retryRes
+    }
 }
+
+export const authFetch = createAuthFetch()
 
 /**
  * Extracts a JSON `detail` string from an error Response, falling back to `fallback`.
@@ -36,6 +90,14 @@ export async function readErrorDetail(res, fallback) {
         const errData = await res.json()
         if (typeof errData?.detail === "string" && errData.detail) {
             return errData.detail
+        }
+        if (Array.isArray(errData?.detail)) {
+            const firstMsg = errData.detail.find(
+                (item) => typeof item?.msg === "string" && item.msg
+            )?.msg
+            if (firstMsg) {
+                return firstMsg
+            }
         }
     } catch {
         // ignore non-JSON error bodies

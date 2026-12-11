@@ -149,6 +149,39 @@ class TestUserRateLimiter(unittest.TestCase):
             limiter.reserve_upload("user-b")
         self.assertEqual(ctx.exception.status_code, 429)
 
+    def test_account_deletion_blocks_uploads_and_concurrent_deletions(self):
+        clock = FakeClock()
+        limiter = UserRateLimiter(clock=clock)
+
+        limiter.reserve_upload("user-a")
+        with self.assertRaises(HTTPException) as ctx_in_flight:
+            limiter.reserve_account_deletion("user-a")
+        self.assertEqual(ctx_in_flight.exception.status_code, 409)
+        limiter.finish_upload("user-a", succeeded=True)
+
+        limiter.check_chat("user-a")
+        limiter.reserve_account_deletion("user-a")
+
+        with self.assertRaises(HTTPException) as ctx_upload:
+            limiter.reserve_upload("user-a")
+        self.assertEqual(ctx_upload.exception.status_code, 409)
+
+        with self.assertRaises(HTTPException) as ctx_dup_del:
+            limiter.reserve_account_deletion("user-a")
+        self.assertEqual(ctx_dup_del.exception.status_code, 409)
+
+        # Failed deletion releases the lock while keeping prior upload/chat quotas
+        limiter.finish_account_deletion("user-a", deleted=False)
+        with self.assertRaises(HTTPException) as ctx_cooldown:
+            limiter.reserve_upload("user-a")
+        self.assertEqual(ctx_cooldown.exception.status_code, 429)
+
+        # Successful deletion clears both lock and quotas
+        limiter.reserve_account_deletion("user-a")
+        limiter.finish_account_deletion("user-a", deleted=True)
+        limiter.reserve_upload("user-a")
+        limiter.finish_upload("user-a", succeeded=True)
+
 
 if __name__ == "__main__":
     unittest.main()

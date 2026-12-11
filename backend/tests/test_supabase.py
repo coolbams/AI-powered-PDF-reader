@@ -156,12 +156,12 @@ class TestSupabaseService(unittest.TestCase):
             result = supabase_service.delete_document_record("report", "user-123")
 
         self.assertTrue(result)
-        self.assertEqual(call_order, ["db_delete", "storage_delete"])
+        self.assertEqual(call_order, ["storage_delete", "db_delete"])
         mock_del_files.assert_called_once_with(["pdfs/user-123/report.pdf", "extracts/user-123/report.json"])
         mock_table.delete.return_value.eq.assert_called_once_with("user_id", "user-123")
         mock_table.delete.return_value.eq.return_value.eq.assert_called_once_with("filename", "report.pdf")
 
-    def test_delete_document_record_raises_and_keeps_storage_when_db_delete_fails(self):
+    def test_delete_document_record_raises_when_db_delete_fails_after_storage_delete(self):
         mock_client = MagicMock()
         mock_table = MagicMock()
         mock_client.table.return_value = mock_table
@@ -174,11 +174,11 @@ class TestSupabaseService(unittest.TestCase):
         }
         with patch("core.supabase_service.get_supabase_client", return_value=mock_client), \
              patch("core.supabase_service.get_document_record", return_value=doc), \
-             patch("core.supabase_service.delete_storage_files") as mock_del_files:
+             patch("core.supabase_service.delete_storage_files", return_value=True) as mock_del_files:
             with self.assertRaises(RuntimeError):
                 supabase_service.delete_document_record("report", "user-123")
 
-        mock_del_files.assert_not_called()
+        mock_del_files.assert_called_once_with(["pdfs/user-123/report.pdf", "extracts/user-123/report.json"])
 
     def test_delete_document_record_returns_false_when_missing(self):
         mock_client = MagicMock()
@@ -189,7 +189,7 @@ class TestSupabaseService(unittest.TestCase):
         self.assertFalse(result)
         mock_client.table.assert_not_called()
 
-    def test_delete_document_record_raises_when_storage_delete_fails(self):
+    def test_delete_document_record_raises_and_keeps_db_when_storage_delete_fails(self):
         mock_client = MagicMock()
         mock_table = MagicMock()
         mock_client.table.return_value = mock_table
@@ -203,6 +203,8 @@ class TestSupabaseService(unittest.TestCase):
              patch("core.supabase_service.delete_storage_files", return_value=False):
             with self.assertRaises(RuntimeError):
                 supabase_service.delete_document_record("report", "user-123")
+
+        mock_table.delete.assert_not_called()
 
     def test_list_storage_prefix_paginates_skips_folders_and_handles_not_found(self):
         mock_client = MagicMock()

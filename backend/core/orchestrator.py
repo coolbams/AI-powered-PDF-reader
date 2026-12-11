@@ -10,7 +10,6 @@ import json
 import logging
 import shutil
 import tempfile
-import threading
 from pathlib import Path
 
 from fastapi import HTTPException, UploadFile
@@ -27,7 +26,7 @@ from .generate import stream_response
 from .parser import parse_pdf
 from .prompt_builder import build_prompt
 from .reranker import rerank
-from .retrieval import Retrieval
+from .retrieval import search
 from .supabase_service import (
     delete_document_record,
     delete_storage_files,
@@ -37,18 +36,6 @@ from .supabase_service import (
 )
 
 logger = logging.getLogger(__name__)
-_retrieval = None
-_retrieval_lock = threading.Lock()
-
-
-def get_retrieval() -> Retrieval:
-    """Returns the lazily-initialized Retrieval singleton."""
-    global _retrieval
-    if _retrieval is None:
-        with _retrieval_lock:
-            if _retrieval is None:
-                _retrieval = Retrieval()
-    return _retrieval
 
 
 MAX_UPLOAD_SIZE = 30 * 1024 * 1024   # 30 MB
@@ -189,7 +176,7 @@ def process(pdf_path: Path, filename: str, file_size: int, user_id: str) -> dict
 def stream_query(request: str, user_id: str, doc_name: str | None = None, history: list[dict] | None = None):
     """Performs retrieval and yields SSE events: sources, token chunks, and done."""
     try:
-        candidates = get_retrieval().search(request, user_id=user_id, doc_name=doc_name)
+        candidates = search(request, user_id=user_id, doc_name=doc_name)
         chunks = rerank(request, candidates, top_k=4)
     except EmptyCollectionError:
         yield f"data: {json.dumps({'type': 'error', 'detail': 'No documents have been uploaded yet. Please upload a PDF first.'})}\n\n"
