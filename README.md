@@ -4,7 +4,7 @@ A RAG (Retrieval-Augmented Generation) PDF reader with a React 19 + Vite fronten
 
 ## Architecture
 
-- **Auth & Rate Limiting:** Google/GitHub OAuth via Supabase Auth; all API endpoints (except `GET /`) validate a Bearer JWT (`backend/core/auth.py`) and isolate database rows and private Storage paths by `user_id`. Per-user in-memory rate limits (`backend/core/rate_limit.py`) enforce 1 concurrent upload, a 3-minute upload cooldown, 3 PDFs per 3 hours, and 20 chat questions per hour (`429` + `Retry-After`).
+- **Auth & Rate Limiting:** Email/Password and Google OAuth via Supabase Auth, plus Account Settings (display name, password management, and account deletion); all API endpoints (except `GET /`) validate a Bearer JWT (`backend/core/auth.py`) and isolate database rows and private Storage paths by `user_id`. Per-user in-memory rate limits (`backend/core/rate_limit.py`) enforce 1 concurrent upload, a 3-minute upload cooldown, 3 PDFs per 3 hours, and 20 chat questions per hour (`429` + `Retry-After`).
 - **Ingestion (`POST /upload`):** Validates `.pdf` extension, non-empty filename stem, 30 MB max size, and `%PDF-` magic bytes in an ephemeral temp directory → parses per-page Markdown via LlamaParse (`llama-cloud`, `cost_effective` default; rejects blank/image-only PDFs) → uploads the PDF and per-page JSON extract to private Supabase Storage (`pdfs/<user_id>/<name>.pdf`, `extracts/<user_id>/<stem>.json`) → records metadata in PostgreSQL (`public.documents`) → splits text (`CHUNK_SIZE=1200`, `CHUNK_OVERLAP=200`) → embeds with Cloudflare Workers AI (`@cf/baai/bge-small-en-v1.5`, 384 dimensions) into Supabase `pgvector` (`public.document_chunks`).
 - **Retrieval & Streaming Chat (`POST /ask/stream`):** Searches `public.match_chunks` RPC scoped to `filter_user_id` (top 20 candidates) → reranks with Cloudflare Workers AI (`@cf/baai/bge-reranker-base`, top 4 chunks, deduplicated page citations) → sends a `system`-grounded prompt to Groq (`openai/gpt-oss-20b`) and streams SSE events (`sources`, `token`, `done`, `error`).
 
@@ -42,6 +42,7 @@ All routes except `GET /` require `Authorization: Bearer <supabase_access_token>
 | `GET` | `/list_files` | List stored document names for the authenticated user |
 | `GET` | `/files/{filename}` | Return `{"url": "<signed_url>"}` for short-lived private PDF viewing |
 | `DELETE` | `/files/{filename}` | Delete document metadata, cascaded vector chunks, and storage objects |
+| `DELETE` | `/account` | Permanently delete the authenticated user's storage assets, cascaded documents/chunks, and auth account |
 | `GET` | `/markdown/{filename}` | Return parsed per-page Markdown JSON from Supabase Storage |
 
 ## Setup
@@ -49,7 +50,7 @@ All routes except `GET /` require `Authorization: Bearer <supabase_access_token>
 ### Prerequisites
 - Python 3.14+ and [uv](https://docs.astral.sh/uv/)
 - Node.js 22+ and npm
-- [Supabase](https://supabase.com/) project (Auth with Google/GitHub OAuth, Storage, and PostgreSQL with `pgvector`)
+- [Supabase](https://supabase.com/) project (Auth with Email/Password and Google OAuth, Storage, and PostgreSQL with `pgvector`)
 - [Cloudflare Workers AI](https://developers.cloudflare.com/workers-ai/) account ID & API token
 - [LlamaCloud API key](https://cloud.llamaindex.ai/)
 - [Groq API key](https://console.groq.com/)

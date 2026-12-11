@@ -125,6 +125,30 @@ class TestUserRateLimiter(unittest.TestCase):
             UPLOAD_TIMEOUT_SECONDS - UPLOAD_COOLDOWN_SECONDS,
         )
 
+    def test_has_in_flight_upload_and_clear_user_isolated(self):
+        clock = FakeClock()
+        limiter = UserRateLimiter(clock=clock)
+
+        self.assertFalse(limiter.has_in_flight_upload("user-a"))
+        limiter.reserve_upload("user-a")
+        self.assertTrue(limiter.has_in_flight_upload("user-a"))
+
+        limiter.reserve_upload("user-b")
+        limiter.finish_upload("user-b", succeeded=True)
+        limiter.check_chat("user-a")
+        limiter.check_chat("user-b")
+
+        limiter.clear_user("user-a")
+        self.assertFalse(limiter.has_in_flight_upload("user-a"))
+        # user-a can immediately reserve upload again (no cooldown/in-flight leftover)
+        limiter.reserve_upload("user-a")
+        limiter.finish_upload("user-a", succeeded=True)
+
+        # user-b's cooldown remains intact
+        with self.assertRaises(HTTPException) as ctx:
+            limiter.reserve_upload("user-b")
+        self.assertEqual(ctx.exception.status_code, 429)
+
 
 if __name__ == "__main__":
     unittest.main()

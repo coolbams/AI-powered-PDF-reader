@@ -16,10 +16,12 @@ try:
     from core import orchestrator
     from core.auth import get_current_user
     from core.doc_selector import set_document
+    from core.exceptions import ConfigurationError
     from core.filenames import reject_path_traversal, strip_pdf_suffix
     from core.rate_limit import rate_limiter
     from core.supabase_service import (
         delete_document_record,
+        delete_user_account,
         download_bytes,
         list_document_filenames,
     )
@@ -27,10 +29,12 @@ except ImportError:
     from backend.core import orchestrator
     from backend.core.auth import get_current_user
     from backend.core.doc_selector import set_document
+    from backend.core.exceptions import ConfigurationError
     from backend.core.filenames import reject_path_traversal, strip_pdf_suffix
     from backend.core.rate_limit import rate_limiter
     from backend.core.supabase_service import (
         delete_document_record,
+        delete_user_account,
         download_bytes,
         list_document_filenames,
     )
@@ -167,3 +171,25 @@ def get_extracted_markdown(filename: str, user_id: str = Depends(get_current_use
             raise HTTPException(status_code=502, detail=f"Corrupted markdown extract for '{filename}'.")
 
     raise HTTPException(status_code=404, detail=f"Markdown extract for '{filename}' not found.")
+
+
+@app.delete("/account")
+def delete_account(user_id: str = Depends(get_current_user)):
+    """Deletes the authenticated user's storage assets, cascaded DB rows, and auth account."""
+    if rate_limiter.has_in_flight_upload(user_id):
+        raise HTTPException(
+            status_code=409,
+            detail="Cannot delete account while an upload is in progress. Please wait and try again.",
+        )
+
+    try:
+        delete_user_account(user_id)
+    except ConfigurationError:
+        logger.exception("Auth/storage service not configured while deleting account '%s'", user_id)
+        raise HTTPException(status_code=500, detail="Account deletion service is not configured.")
+    except Exception:
+        logger.exception("Failed to delete account for user '%s'", user_id)
+        raise HTTPException(status_code=502, detail="Failed to delete account. Please try again.")
+
+    rate_limiter.clear_user(user_id)
+    return {"status": "deleted"}

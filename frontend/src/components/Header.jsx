@@ -1,7 +1,9 @@
-import { BookOpen, LogOut } from "lucide-react"
+import { BookOpen, LogOut, Settings } from "lucide-react"
+import { getUserDisplayName } from "../lib/authValidation"
 
-export default function Header({ activeDoc, user, onSignOut }) {
+export default function Header({ activeDoc, user, onOpenSettings, onSignOut }) {
     const title = activeDoc || "Bud PDF Reader"
+    const displayName = user ? getUserDisplayName(user) : ""
 
     return (
         <div className="h-16 my-2 flex items-center justify-between gap-4">
@@ -20,12 +22,17 @@ export default function Header({ activeDoc, user, onSignOut }) {
             </div>
 
             {user && (
-                <div className="flex items-center gap-3 shrink-0">
-                    {user.email && (
-                        <span className="hidden sm:inline max-w-48 truncate text-xs text-gray-400" title={user.email}>
-                            {user.email}
-                        </span>
-                    )}
+                <div className="flex items-center gap-2.5 shrink-0">
+                    <button
+                        type="button"
+                        onClick={onOpenSettings}
+                        aria-label="Account settings"
+                        title={user.email || displayName}
+                        className="h-9 px-3 flex items-center gap-1.5 rounded-xl bg-[#1F1F1F] border border-zinc-800 text-xs text-gray-300 hover:bg-[#2A2A2A] hover:text-white transition-colors cursor-pointer"
+                    >
+                        <Settings className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                        <span className="hidden sm:inline max-w-44 truncate">{displayName}</span>
+                    </button>
                     <button
                         type="button"
                         onClick={onSignOut}

@@ -121,6 +121,18 @@ class UserRateLimiter:
             timestamps.append(now)
             self._chats[user_id] = timestamps
 
+    def has_in_flight_upload(self, user_id: str) -> bool:
+        """Returns True if user_id currently has an upload in flight."""
+        with self._lock:
+            return user_id in self._in_flight_uploads
+
+    def clear_user(self, user_id: str) -> None:
+        """Removes all in-memory rate-limit state for user_id."""
+        with self._lock:
+            self._uploads.pop(user_id, None)
+            self._in_flight_uploads.discard(user_id)
+            self._chats.pop(user_id, None)
+
     def reset(self) -> None:
         """Clears all recorded state (used by unit tests)."""
         with self._lock:

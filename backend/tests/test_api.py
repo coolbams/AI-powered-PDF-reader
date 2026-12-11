@@ -329,6 +329,7 @@ class TestAppEndpoints(unittest.TestCase):
         self.assertEqual(self.client.get("/files/sample").status_code, 401)
         self.assertEqual(self.client.delete("/files/sample").status_code, 401)
         self.assertEqual(self.client.get("/markdown/sample").status_code, 401)
+        self.assertEqual(self.client.delete("/account").status_code, 401)
         self.assertEqual(self.client.post("/ask/stream", json={"query": "hi"}).status_code, 401)
         self.assertEqual(
             self.client.post("/upload", files={"file": ("sample.pdf", b"%PDF-1.4", "application/pdf")}).status_code,
@@ -564,6 +565,39 @@ class TestAppEndpoints(unittest.TestCase):
         blocked = self.client.post("/ask/stream", json={"query": "hello"})
         self.assertEqual(blocked.status_code, 429)
         self.assertIn("Retry-After", blocked.headers)
+
+    @patch("app.delete_user_account")
+    def test_delete_account_success(self, mock_delete_account):
+        """DELETE /account deletes user assets/account and clears user rate-limit state."""
+        rate_limiter.check_chat(self.user_id)
+        response = self.client.delete("/account")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {"status": "deleted"})
+        mock_delete_account.assert_called_once_with(self.user_id)
+        self.assertFalse(rate_limiter.has_in_flight_upload(self.user_id))
+        self.assertNotIn(self.user_id, rate_limiter._chats)
+
+    @patch("app.delete_user_account")
+    def test_delete_account_returns_409_during_in_flight_upload(self, mock_delete_account):
+        """DELETE /account returns 409 when user currently has an upload in flight."""
+        rate_limiter.reserve_upload(self.user_id)
+        response = self.client.delete("/account")
+        self.assertEqual(response.status_code, 409)
+        mock_delete_account.assert_not_called()
+
+    @patch("app.delete_user_account", side_effect=ConfigurationError("secret key missing"))
+    def test_delete_account_returns_500_on_configuration_error(self, mock_delete_account):
+        """DELETE /account returns 500 without leaking config details."""
+        response = self.client.delete("/account")
+        self.assertEqual(response.status_code, 500)
+        self.assertNotIn("secret key missing", response.text)
+
+    @patch("app.delete_user_account", side_effect=RuntimeError("internal stack"))
+    def test_delete_account_returns_502_on_supabase_error(self, mock_delete_account):
+        """DELETE /account returns 502 without leaking internal error details."""
+        response = self.client.delete("/account")
+        self.assertEqual(response.status_code, 502)
+        self.assertNotIn("internal stack", response.text)
 
 
 class TestStreamQueryCitations(unittest.TestCase):
