@@ -1,7 +1,7 @@
 import { useEffect, useState, useRef } from "react"
 import { PanelLeft, Plus, FileText, Trash2, AlertCircle, Files } from "lucide-react"
 import { Button } from "@base-ui/react/button"
-import { authFetch } from "../lib/supabase"
+import { authFetch, readErrorDetail } from "../lib/supabase"
 
 function formatCooldown(seconds) {
     const h = Math.floor(seconds / 3600)
@@ -18,35 +18,37 @@ function formatCooldown(seconds) {
 // 2. see all files already uploaded
 // 3. click a file to select it as the active document or delete it
 
-export default function UploadSidebar({ activeDoc, onSelectDoc, isCollapsed = false, onToggleCollapse }) {
+export default function UploadSidebar({ activeDoc, onSelectDoc, onDocUploaded, isCollapsed = false, onToggleCollapse }) {
     const [files, setFiles] = useState([])
     const [isLoading, setIsLoading] = useState(true)
     const fileInputRef = useRef(null)
+    const cooldownEndRef = useRef(0)
     const [isUploading, setIsUploading] = useState(false)
     const [cooldownSeconds, setCooldownSeconds] = useState(0)
     const [deletingFile, setDeletingFile] = useState(null)
     const [error, setError] = useState("")
+    const hasCooldown = cooldownSeconds > 0
 
     useEffect(() => {
-        if (cooldownSeconds <= 0) return
+        if (!hasCooldown) return
         const timer = setInterval(() => {
-            setCooldownSeconds((prev) => {
-                if (prev <= 1) {
-                    setError("")
-                    return 0
-                }
-                return prev - 1
-            })
+            const remaining = Math.ceil((cooldownEndRef.current - Date.now()) / 1000)
+            if (remaining <= 0) {
+                setCooldownSeconds(0)
+                setError("")
+            } else {
+                setCooldownSeconds(remaining)
+            }
         }, 1000)
         return () => clearInterval(timer)
-    }, [cooldownSeconds])
+    }, [hasCooldown])
 
     const fetchFiles = async (signal) => {
         try {
             setIsLoading(true)
             const res = await authFetch("/list_files", { signal })
             if (!res.ok) {
-                throw new Error("Failed to load documents from the server.")
+                throw new Error(await readErrorDetail(res, "Failed to load documents from the server."))
             }
             const data = await res.json()
             setFiles(data.files || [])
@@ -85,18 +87,25 @@ export default function UploadSidebar({ activeDoc, onSelectDoc, isCollapsed = fa
             })
 
             if (res.ok) {
-                await fetchFiles()
-            } else {
-                let message = "Failed to upload file."
+                let uploadedDoc = null
                 try {
-                    const errData = await res.json()
-                    if (errData?.detail) message = errData.detail
+                    const data = await res.json()
+                    if (data?.filename) {
+                        uploadedDoc = data.filename.replace(/(\.pdf)+$/i, "")
+                    }
                 } catch {
-                    // ignore non-JSON error bodies
+                    // ignore non-JSON bodies
                 }
+                await fetchFiles()
+                if (uploadedDoc) {
+                    onDocUploaded?.(uploadedDoc)
+                }
+            } else {
+                const message = await readErrorDetail(res, "Failed to upload file.")
                 if (res.status === 429) {
                     const retryAfter = parseInt(res.headers.get("Retry-After") || "0", 10)
                     if (retryAfter > 0) {
+                        cooldownEndRef.current = Date.now() + retryAfter * 1000
                         setCooldownSeconds(retryAfter)
                     }
                 }
@@ -124,14 +133,7 @@ export default function UploadSidebar({ activeDoc, onSelectDoc, isCollapsed = fa
             })
 
             if (!res.ok) {
-                let message = `Failed to delete "${file}".`
-                try {
-                    const errData = await res.json()
-                    if (errData?.detail) message = errData.detail
-                } catch {
-                    // ignore non-JSON error bodies
-                }
-                setError(message)
+                setError(await readErrorDetail(res, `Failed to delete "${file}".`))
                 return
             }
 

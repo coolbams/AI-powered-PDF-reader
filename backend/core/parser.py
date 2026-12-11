@@ -6,13 +6,14 @@ returning per-page JSON metadata and LangChain-compatible chunk dicts in memory.
 
 import logging
 import os
+import threading
 from pathlib import Path
 
 from dotenv import load_dotenv
 from llama_cloud import LlamaCloud
 
 from .chunker import chunk_pages
-from .exceptions import ConfigurationError
+from .exceptions import ConfigurationError, UnextractableDocumentError
 from .filenames import strip_pdf_suffix
 
 load_dotenv()
@@ -23,18 +24,21 @@ DEFAULT_LLAMA_PARSE_TIER = "cost_effective"
 DEFAULT_LLAMA_PARSE_VERSION = "latest"
 
 _llama_client = None
+_llama_client_lock = threading.Lock()
 
 
 def get_llama_client() -> LlamaCloud:
     """Returns the lazily-initialized LlamaCloud singleton using LLAMA_CLOUD_API_KEY."""
     global _llama_client
     if _llama_client is None:
-        api_key = os.getenv("LLAMA_CLOUD_API_KEY")
-        if not api_key or "your-llama-cloud" in api_key:
-            raise ConfigurationError(
-                "LLAMA_CLOUD_API_KEY is not configured. Please set it in your .env file."
-            )
-        _llama_client = LlamaCloud(api_key=api_key)
+        with _llama_client_lock:
+            if _llama_client is None:
+                api_key = os.getenv("LLAMA_CLOUD_API_KEY")
+                if not api_key or "your-llama-cloud" in api_key:
+                    raise ConfigurationError(
+                        "LLAMA_CLOUD_API_KEY is not configured. Please set it in your .env file."
+                    )
+                _llama_client = LlamaCloud(api_key=api_key)
     return _llama_client
 
 
@@ -85,7 +89,7 @@ def parse_pdf(pdf_path: Path, filename: str) -> tuple[list[dict], list[dict], in
         chunker_pages.append({"metadata": {"page_number": page_num}, "text": markdown_text})
 
     if not pages_metadata:
-        raise RuntimeError(f"LlamaParse returned no parseable pages for '{filename}'.")
+        raise UnextractableDocumentError(f"LlamaParse returned no parseable pages for '{filename}'.")
 
     page_count = len(pages_metadata)
     logger.info("[Parser] Parsed %d pages from '%s' via LlamaParse", page_count, filename)
@@ -96,6 +100,6 @@ def parse_pdf(pdf_path: Path, filename: str) -> tuple[list[dict], list[dict], in
         for c in chunks_results
     ]
     if not chunks_data:
-        raise RuntimeError(f"No extractable text found in '{filename}'.")
+        raise UnextractableDocumentError(f"No extractable text found in '{filename}'.")
 
     return pages_metadata, chunks_data, page_count

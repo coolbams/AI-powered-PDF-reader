@@ -92,6 +92,39 @@ class TestUserRateLimiter(unittest.TestCase):
         clock.advance(CHAT_WINDOW_SECONDS)
         limiter.check_chat("user-a")
 
+    def test_spaced_uploads_expire_old_timestamps_before_lockout(self):
+        clock = FakeClock()
+        limiter = UserRateLimiter(clock=clock)
+
+        # t=0: upload 1
+        limiter.reserve_upload("user-a")
+        limiter.finish_upload("user-a", succeeded=True)
+
+        # t=2.5h: upload 2
+        clock.advance(2.5 * 3600)
+        limiter.reserve_upload("user-a")
+        limiter.finish_upload("user-a", succeeded=True)
+
+        # t=5h: upload 3 (t=0 upload is 5h old and expires, leaving [2.5h, 5h])
+        clock.advance(2.5 * 3600)
+        limiter.reserve_upload("user-a")
+        limiter.finish_upload("user-a", succeeded=True)
+
+        # t=5h05m: upload 4 succeeds (only 2 prior uploads inside the 3h window)
+        clock.advance(5 * 60)
+        limiter.reserve_upload("user-a")
+        limiter.finish_upload("user-a", succeeded=True)
+
+        # Now 3 uploads exist inside the 3h window (2.5h, 5h, 5h05m), so a 5th locks out
+        clock.advance(UPLOAD_COOLDOWN_SECONDS)
+        with self.assertRaises(HTTPException) as ctx:
+            limiter.reserve_upload("user-a")
+        self.assertEqual(ctx.exception.status_code, 429)
+        self.assertEqual(
+            int(ctx.exception.headers["Retry-After"]),
+            UPLOAD_TIMEOUT_SECONDS - UPLOAD_COOLDOWN_SECONDS,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

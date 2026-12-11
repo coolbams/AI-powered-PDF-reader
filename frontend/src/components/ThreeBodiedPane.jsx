@@ -21,8 +21,90 @@ const MIN_CENTER_PCT = 28;
 const HANDLE_WIDTH_PX = 20;
 const COLLAPSED_WIDTH_PX = 56;
 
+const SIDE_CONFIG = {
+    left: {
+        key: "leftPct",
+        otherKey: "rightPct",
+        otherSide: "right",
+        defaultPct: DEFAULT_LEFT_PCT,
+        minPct: MIN_LEFT_PCT,
+        maxPct: MAX_LEFT_PCT,
+        minPx: MIN_LEFT_PX,
+        maxPx: MAX_LEFT_PX,
+        deltaSign: 1,
+        ariaLabel: "Resize sidebar panel",
+    },
+    right: {
+        key: "rightPct",
+        otherKey: "leftPct",
+        otherSide: "left",
+        defaultPct: DEFAULT_RIGHT_PCT,
+        minPct: MIN_RIGHT_PCT,
+        maxPct: MAX_RIGHT_PCT,
+        minPx: MIN_RIGHT_PX,
+        maxPx: MAX_RIGHT_PX,
+        deltaSign: -1,
+        ariaLabel: "Resize chat panel",
+    },
+};
+
 function clamp(value, min, max) {
     return Math.min(Math.max(value, min), max);
+}
+
+function clampSidePct(side, targetPct, otherPct, ignoreOther = false) {
+    const cfg = SIDE_CONFIG[side];
+    const maxAllowed = ignoreOther
+        ? cfg.maxPct
+        : Math.min(cfg.maxPct, 100 - otherPct - MIN_CENTER_PCT);
+    const minAllowed = Math.min(cfg.minPct, maxAllowed);
+    return +clamp(targetPct, minAllowed, maxAllowed).toFixed(2);
+}
+
+function ResizeHandle({
+    side,
+    isCollapsed,
+    isActive,
+    valueNow,
+    onPointerDown,
+    onPointerMove,
+    onPointerUp,
+    onReset,
+    onKeyDown,
+}) {
+    const cfg = SIDE_CONFIG[side];
+    return (
+        <div
+            role={isCollapsed ? undefined : "separator"}
+            aria-orientation={isCollapsed ? undefined : "vertical"}
+            aria-label={isCollapsed ? undefined : cfg.ariaLabel}
+            aria-valuenow={isCollapsed ? undefined : Math.round(valueNow)}
+            aria-valuemin={isCollapsed ? undefined : cfg.minPct}
+            aria-valuemax={isCollapsed ? undefined : cfg.maxPct}
+            aria-hidden={isCollapsed || undefined}
+            tabIndex={isCollapsed ? -1 : 0}
+            title={isCollapsed ? undefined : "Drag to resize (double-click to reset)"}
+            onPointerDown={isCollapsed ? undefined : onPointerDown}
+            onPointerMove={isCollapsed ? undefined : onPointerMove}
+            onPointerUp={isCollapsed ? undefined : onPointerUp}
+            onPointerCancel={isCollapsed ? undefined : onPointerUp}
+            onDoubleClick={isCollapsed ? undefined : onReset}
+            onKeyDown={isCollapsed ? undefined : onKeyDown}
+            className={`w-5 h-full shrink-0 flex items-center justify-center select-none touch-none group outline-none ${
+                isCollapsed ? "pointer-events-none" : "cursor-col-resize"
+            }`}
+        >
+            <div
+                className={`w-1 rounded-full transition-all duration-200 ease-out motion-reduce:transition-none ${
+                    isCollapsed
+                        ? "h-4 opacity-0 scale-y-50 bg-zinc-800"
+                        : isActive
+                            ? "h-20 opacity-100 bg-zinc-300"
+                            : "h-10 opacity-100 bg-zinc-800/80 group-hover:h-16 group-hover:bg-zinc-500 group-focus-visible:h-16 group-focus-visible:bg-zinc-400"
+                }`}
+            />
+        </div>
+    );
 }
 
 function loadInitialSizes() {
@@ -64,6 +146,7 @@ function loadInitialCollapsed() {
 export default function ThreeBodiedPane({ activeDoc, onSelectDoc }) {
     // targetPage tracks page jump requests triggered from citation clicks in ChatbotPane.
     const [targetPage, setTargetPage] = useState(null);
+    const [docVersion, setDocVersion] = useState(0);
     const [sizes, setSizes] = useState(loadInitialSizes);
     const [collapsed, setCollapsed] = useState(loadInitialCollapsed);
     const [activeHandle, setActiveHandle] = useState(null);
@@ -105,16 +188,11 @@ export default function ThreeBodiedPane({ activeDoc, onSelectDoc }) {
             const isExpanding = collapsed[side];
             setCollapsed((prev) => ({ ...prev, [side]: !prev[side] }));
             if (isExpanding) {
-                setSizes((prev) => {
-                    if (side === "left") {
-                        const maxLeft = Math.min(MAX_LEFT_PCT, 100 - prev.rightPct - MIN_CENTER_PCT);
-                        const minLeft = Math.min(MIN_LEFT_PCT, maxLeft);
-                        return { ...prev, leftPct: +clamp(prev.leftPct, minLeft, maxLeft).toFixed(2) };
-                    }
-                    const maxRight = Math.min(MAX_RIGHT_PCT, 100 - prev.leftPct - MIN_CENTER_PCT);
-                    const minRight = Math.min(MIN_RIGHT_PCT, maxRight);
-                    return { ...prev, rightPct: +clamp(prev.rightPct, minRight, maxRight).toFixed(2) };
-                });
+                const cfg = SIDE_CONFIG[side];
+                setSizes((prev) => ({
+                    ...prev,
+                    [cfg.key]: clampSidePct(side, prev[cfg.key], prev[cfg.otherKey]),
+                }));
             }
         },
         [collapsed]
@@ -148,35 +226,21 @@ export default function ThreeBodiedPane({ activeDoc, onSelectDoc }) {
         if (!dragRef.current) return;
         const { side, startX, startLeftPx, startRightPx, leftCollapsed, rightCollapsed, availableWidth } =
             dragRef.current;
-        const deltaX = event.clientX - startX;
+        const cfg = SIDE_CONFIG[side];
+        const startSelfPx = side === "left" ? startLeftPx : startRightPx;
+        const startOtherPx = side === "left" ? startRightPx : startLeftPx;
+        const otherCollapsed = side === "left" ? rightCollapsed : leftCollapsed;
 
-        if (side === "left") {
-            const maxLeftPx = Math.min(MAX_LEFT_PX, availableWidth - startRightPx - MIN_CENTER_PX);
-            const minLeftPx = Math.min(MIN_LEFT_PX, maxLeftPx);
-            const nextLeftPx = clamp(startLeftPx + deltaX, minLeftPx, maxLeftPx);
+        const maxSelfPx = Math.min(cfg.maxPx, availableWidth - startOtherPx - MIN_CENTER_PX);
+        const minSelfPx = Math.min(cfg.minPx, maxSelfPx);
+        const nextSelfPx = clamp(startSelfPx + (event.clientX - startX) * cfg.deltaSign, minSelfPx, maxSelfPx);
 
-            const otherPct = rightCollapsed
-                ? (COLLAPSED_WIDTH_PX / availableWidth) * 100
-                : (startRightPx / availableWidth) * 100;
-            const maxAllowedPct = Math.min(MAX_LEFT_PCT, 100 - otherPct - MIN_CENTER_PCT);
-            const minAllowedPct = Math.min(MIN_LEFT_PCT, maxAllowedPct);
-            const nextLeftPct = clamp((nextLeftPx / availableWidth) * 100, minAllowedPct, maxAllowedPct);
+        const otherPct = otherCollapsed
+            ? (COLLAPSED_WIDTH_PX / availableWidth) * 100
+            : (startOtherPx / availableWidth) * 100;
+        const nextPct = clampSidePct(side, (nextSelfPx / availableWidth) * 100, otherPct);
 
-            setSizes((prev) => ({ ...prev, leftPct: +nextLeftPct.toFixed(2) }));
-        } else {
-            const maxRightPx = Math.min(MAX_RIGHT_PX, availableWidth - startLeftPx - MIN_CENTER_PX);
-            const minRightPx = Math.min(MIN_RIGHT_PX, maxRightPx);
-            const nextRightPx = clamp(startRightPx - deltaX, minRightPx, maxRightPx);
-
-            const otherPct = leftCollapsed
-                ? (COLLAPSED_WIDTH_PX / availableWidth) * 100
-                : (startLeftPx / availableWidth) * 100;
-            const maxAllowedPct = Math.min(MAX_RIGHT_PCT, 100 - otherPct - MIN_CENTER_PCT);
-            const minAllowedPct = Math.min(MIN_RIGHT_PCT, maxAllowedPct);
-            const nextRightPct = clamp((nextRightPx / availableWidth) * 100, minAllowedPct, maxAllowedPct);
-
-            setSizes((prev) => ({ ...prev, rightPct: +nextRightPct.toFixed(2) }));
-        }
+        setSizes((prev) => ({ ...prev, [cfg.key]: nextPct }));
     }, []);
 
     const handlePointerUp = useCallback((event) => {
@@ -190,24 +254,11 @@ export default function ThreeBodiedPane({ activeDoc, onSelectDoc }) {
 
     const resetSizes = useCallback(
         (side) => {
-            setSizes((prev) => {
-                if (side === "left") {
-                    const maxLeft = collapsed.right
-                        ? MAX_LEFT_PCT
-                        : Math.min(MAX_LEFT_PCT, 100 - prev.rightPct - MIN_CENTER_PCT);
-                    return {
-                        ...prev,
-                        leftPct: clamp(DEFAULT_LEFT_PCT, Math.min(MIN_LEFT_PCT, maxLeft), maxLeft),
-                    };
-                }
-                const maxRight = collapsed.left
-                    ? MAX_RIGHT_PCT
-                    : Math.min(MAX_RIGHT_PCT, 100 - prev.leftPct - MIN_CENTER_PCT);
-                return {
-                    ...prev,
-                    rightPct: clamp(DEFAULT_RIGHT_PCT, Math.min(MIN_RIGHT_PCT, maxRight), maxRight),
-                };
-            });
+            const cfg = SIDE_CONFIG[side];
+            setSizes((prev) => ({
+                ...prev,
+                [cfg.key]: clampSidePct(side, cfg.defaultPct, prev[cfg.otherKey], collapsed[cfg.otherSide]),
+            }));
         },
         [collapsed.left, collapsed.right]
     );
@@ -218,20 +269,16 @@ export default function ThreeBodiedPane({ activeDoc, onSelectDoc }) {
             if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
                 event.preventDefault();
                 const dir = event.key === "ArrowRight" ? 1 : -1;
-                setSizes((prev) => {
-                    if (side === "left") {
-                        const maxLeft = collapsed.right
-                            ? MAX_LEFT_PCT
-                            : Math.min(MAX_LEFT_PCT, 100 - prev.rightPct - MIN_CENTER_PCT);
-                        const minLeft = Math.min(MIN_LEFT_PCT, maxLeft);
-                        return { ...prev, leftPct: +clamp(prev.leftPct + dir * step, minLeft, maxLeft).toFixed(2) };
-                    }
-                    const maxRight = collapsed.left
-                        ? MAX_RIGHT_PCT
-                        : Math.min(MAX_RIGHT_PCT, 100 - prev.leftPct - MIN_CENTER_PCT);
-                    const minRight = Math.min(MIN_RIGHT_PCT, maxRight);
-                    return { ...prev, rightPct: +clamp(prev.rightPct - dir * step, minRight, maxRight).toFixed(2) };
-                });
+                const cfg = SIDE_CONFIG[side];
+                setSizes((prev) => ({
+                    ...prev,
+                    [cfg.key]: clampSidePct(
+                        side,
+                        prev[cfg.key] + dir * step * cfg.deltaSign,
+                        prev[cfg.otherKey],
+                        collapsed[cfg.otherSide]
+                    ),
+                }));
             } else if (event.key === "Enter" || event.key === "Home") {
                 event.preventDefault();
                 resetSizes(side);
@@ -246,6 +293,16 @@ export default function ThreeBodiedPane({ activeDoc, onSelectDoc }) {
         onSelectDoc?.(file);
         setTargetPage(null);
     };
+
+    const handleDocUploaded = useCallback(
+        (uploadedDoc) => {
+            if (activeDoc && uploadedDoc === activeDoc) {
+                setDocVersion((v) => v + 1);
+                setTargetPage(null);
+            }
+        },
+        [activeDoc]
+    );
 
     // Triggered when a user clicks a citation badge in ChatbotPane
     const handleJumpToPage = (page) => {
@@ -266,42 +323,23 @@ export default function ThreeBodiedPane({ activeDoc, onSelectDoc }) {
                 <UploadSidebar
                     activeDoc={activeDoc}
                     onSelectDoc={handleSelectDoc}
+                    onDocUploaded={handleDocUploaded}
                     isCollapsed={collapsed.left}
                     onToggleCollapse={() => toggleCollapse("left")}
                 />
             </div>
 
-            {/* Left resize handle */}
-            <div
-                role={collapsed.left ? undefined : "separator"}
-                aria-orientation={collapsed.left ? undefined : "vertical"}
-                aria-label={collapsed.left ? undefined : "Resize sidebar panel"}
-                aria-valuenow={collapsed.left ? undefined : Math.round(sizes.leftPct)}
-                aria-valuemin={collapsed.left ? undefined : MIN_LEFT_PCT}
-                aria-valuemax={collapsed.left ? undefined : MAX_LEFT_PCT}
-                aria-hidden={collapsed.left || undefined}
-                tabIndex={collapsed.left ? -1 : 0}
-                title={collapsed.left ? undefined : "Drag to resize (double-click to reset)"}
-                onPointerDown={collapsed.left ? undefined : handlePointerDown("left")}
-                onPointerMove={collapsed.left ? undefined : handlePointerMove}
-                onPointerUp={collapsed.left ? undefined : handlePointerUp}
-                onPointerCancel={collapsed.left ? undefined : handlePointerUp}
-                onDoubleClick={collapsed.left ? undefined : () => resetSizes("left")}
-                onKeyDown={collapsed.left ? undefined : handleKeyDown("left")}
-                className={`w-5 h-full shrink-0 flex items-center justify-center select-none touch-none group outline-none ${
-                    collapsed.left ? "pointer-events-none" : "cursor-col-resize"
-                }`}
-            >
-                <div
-                    className={`w-1 rounded-full transition-all duration-200 ease-out motion-reduce:transition-none ${
-                        collapsed.left
-                            ? "h-4 opacity-0 scale-y-50 bg-zinc-800"
-                            : activeHandle === "left"
-                                ? "h-20 opacity-100 bg-zinc-300"
-                                : "h-10 opacity-100 bg-zinc-800/80 group-hover:h-16 group-hover:bg-zinc-500 group-focus-visible:h-16 group-focus-visible:bg-zinc-400"
-                    }`}
-                />
-            </div>
+            <ResizeHandle
+                side="left"
+                isCollapsed={collapsed.left}
+                isActive={activeHandle === "left"}
+                valueNow={sizes.leftPct}
+                onPointerDown={handlePointerDown("left")}
+                onPointerMove={handlePointerMove}
+                onPointerUp={handlePointerUp}
+                onReset={() => resetSizes("left")}
+                onKeyDown={handleKeyDown("left")}
+            />
 
             {/* Middle panel: preview the selected PDF */}
             <div className="flex-1 h-full min-h-0 min-w-0">
@@ -312,41 +350,21 @@ export default function ThreeBodiedPane({ activeDoc, onSelectDoc }) {
                         </div>
                     }
                 >
-                    <PDFFilereader activeDoc={activeDoc} targetPage={targetPage} />
+                    <PDFFilereader activeDoc={activeDoc} targetPage={targetPage} docVersion={docVersion} />
                 </Suspense>
             </div>
 
-            {/* Right resize handle */}
-            <div
-                role={collapsed.right ? undefined : "separator"}
-                aria-orientation={collapsed.right ? undefined : "vertical"}
-                aria-label={collapsed.right ? undefined : "Resize chat panel"}
-                aria-valuenow={collapsed.right ? undefined : Math.round(sizes.rightPct)}
-                aria-valuemin={collapsed.right ? undefined : MIN_RIGHT_PCT}
-                aria-valuemax={collapsed.right ? undefined : MAX_RIGHT_PCT}
-                aria-hidden={collapsed.right || undefined}
-                tabIndex={collapsed.right ? -1 : 0}
-                title={collapsed.right ? undefined : "Drag to resize (double-click to reset)"}
-                onPointerDown={collapsed.right ? undefined : handlePointerDown("right")}
-                onPointerMove={collapsed.right ? undefined : handlePointerMove}
-                onPointerUp={collapsed.right ? undefined : handlePointerUp}
-                onPointerCancel={collapsed.right ? undefined : handlePointerUp}
-                onDoubleClick={collapsed.right ? undefined : () => resetSizes("right")}
-                onKeyDown={collapsed.right ? undefined : handleKeyDown("right")}
-                className={`w-5 h-full shrink-0 flex items-center justify-center select-none touch-none group outline-none ${
-                    collapsed.right ? "pointer-events-none" : "cursor-col-resize"
-                }`}
-            >
-                <div
-                    className={`w-1 rounded-full transition-all duration-200 ease-out motion-reduce:transition-none ${
-                        collapsed.right
-                            ? "h-4 opacity-0 scale-y-50 bg-zinc-800"
-                            : activeHandle === "right"
-                                ? "h-20 opacity-100 bg-zinc-300"
-                                : "h-10 opacity-100 bg-zinc-800/80 group-hover:h-16 group-hover:bg-zinc-500 group-focus-visible:h-16 group-focus-visible:bg-zinc-400"
-                    }`}
-                />
-            </div>
+            <ResizeHandle
+                side="right"
+                isCollapsed={collapsed.right}
+                isActive={activeHandle === "right"}
+                valueNow={sizes.rightPct}
+                onPointerDown={handlePointerDown("right")}
+                onPointerMove={handlePointerMove}
+                onPointerUp={handlePointerUp}
+                onReset={() => resetSizes("right")}
+                onKeyDown={handleKeyDown("right")}
+            />
 
             {/* Right panel: ask questions based on the chosen document */}
             <div
@@ -355,6 +373,7 @@ export default function ThreeBodiedPane({ activeDoc, onSelectDoc }) {
             >
                 <ChatbotPane
                     activeDoc={activeDoc}
+                    docVersion={docVersion}
                     onJumpToPage={handleJumpToPage}
                     isCollapsed={collapsed.right}
                     onToggleCollapse={() => toggleCollapse("right")}

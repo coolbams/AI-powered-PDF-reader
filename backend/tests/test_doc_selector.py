@@ -57,6 +57,21 @@ class TestDocSelector(unittest.TestCase):
             set_document("/etc/passwd", self.user_id)
         self.assertEqual(ctx.exception.status_code, 400)
 
+    @patch("core.doc_selector.create_signed_url", side_effect=ConnectionError("Storage unreachable"))
+    def test_storage_outage_raises_502(self, mock_sign):
+        """Upstream storage failure raises 502 instead of 404 or 500."""
+        with self.assertRaises(HTTPException) as ctx:
+            set_document(self.test_pdf_name, self.user_id)
+        self.assertEqual(ctx.exception.status_code, 502)
+
+    @patch("core.doc_selector.get_document_record", side_effect=ConnectionError("DB unreachable"))
+    @patch("core.doc_selector.create_signed_url", return_value=None)
+    def test_db_outage_on_fallback_raises_502(self, mock_sign, mock_get_record):
+        """Database failure during fallback lookup raises 502 instead of 404."""
+        with self.assertRaises(HTTPException) as ctx:
+            set_document(self.test_pdf_name, self.user_id)
+        self.assertEqual(ctx.exception.status_code, 502)
+
 
 if __name__ == "__main__":
     unittest.main()

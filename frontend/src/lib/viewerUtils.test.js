@@ -1,6 +1,6 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { resolveCitationJump, shouldIgnoreViewerKey } from "./viewerUtils.js"
+import { getMaxPageNumber, resolveCitationJump, shouldIgnoreViewerKey } from "./viewerUtils.js"
 
 test("resolveCitationJump waits until active view pages are loaded", () => {
     const target = { page: 4, timestamp: 1 }
@@ -94,5 +94,29 @@ test("shouldIgnoreViewerKey ignores modified, prevented, and interactive targets
             },
         }),
         false
+    )
+})
+
+test("getMaxPageNumber handles gapped pages and enables markdown citation jumps", () => {
+    assert.equal(getMaxPageNumber(null), 0)
+    assert.equal(getMaxPageNumber([]), 0)
+
+    const maxPage = getMaxPageNumber([
+        { page_number: 1, text: "p1" },
+        { page_number: 3, text: "p3" },
+        { page_number: 5, text: "p5" },
+    ])
+    assert.equal(maxPage, 5)
+
+    assert.equal(
+        resolveCitationJump({
+            targetPage: { page: 5, timestamp: 10 },
+            lastHandled: null,
+            viewMode: "markdown",
+            numPages: 0,
+            markdownLoading: false,
+            markdownPageCount: maxPage,
+        }),
+        5
     )
 })

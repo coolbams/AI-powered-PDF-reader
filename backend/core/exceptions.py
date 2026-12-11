@@ -9,3 +9,7 @@ class DocumentNotFoundError(Exception):
 class ConfigurationError(Exception):
     """Raised when a required configuration or service credential is missing."""
 
+
+class UnextractableDocumentError(RuntimeError):
+    """Raised when a PDF has no parseable pages or extractable text."""
+

@@ -27,3 +27,18 @@ export async function authFetch(path, options = {}) {
     }
     return fetch(`${API_BASE_URL}${path}`, { ...options, headers })
 }
+
+/**
+ * Extracts a JSON `detail` string from an error Response, falling back to `fallback`.
+ */
+export async function readErrorDetail(res, fallback) {
+    try {
+        const errData = await res.json()
+        if (typeof errData?.detail === "string" && errData.detail) {
+            return errData.detail
+        }
+    } catch {
+        // ignore non-JSON error bodies
+    }
+    return fallback
+}

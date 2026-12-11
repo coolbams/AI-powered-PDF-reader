@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 import { FileText } from "lucide-react"
-import { authFetch } from "../lib/supabase"
+import { authFetch, readErrorDetail } from "../lib/supabase"
 import { resolveCitationJump, shouldIgnoreViewerKey } from "../lib/viewerUtils"
 import ViewerToolbar from "./viewer/ViewerToolbar"
 import PdfViewer from "./viewer/PdfViewer"
 import MarkdownViewer from "./viewer/MarkdownViewer"
 
 // This component coordinates the middle panel (toolbar + PDF/Markdown views).
-export default function PDFFilereader({ activeDoc, targetPage }) {
+export default function PDFFilereader({ activeDoc, targetPage, docVersion = 0 }) {
     const [viewMode, setViewMode] = useState("pdf")
     const [scrollMode, setScrollMode] = useState("vertical")
     const [numPages, setNumPages] = useState(0)
@@ -62,7 +62,7 @@ export default function PDFFilereader({ activeDoc, targetPage }) {
         }
     }, [scrollMode, viewMode, markProgrammaticScroll])
 
-    // Reset coordinator state whenever a new document is selected
+    // Reset coordinator state whenever a new document is selected or re-uploaded
     useEffect(() => {
         if (programmaticTimeoutRef.current) {
             clearTimeout(programmaticTimeoutRef.current)
@@ -80,7 +80,7 @@ export default function PDFFilereader({ activeDoc, targetPage }) {
             viewerRef.current.scrollTop = 0
             viewerRef.current.scrollLeft = 0
         }
-    }, [activeDoc])
+    }, [activeDoc, docVersion])
 
     // Fetch a short-lived signed URL for the selected PDF
     useEffect(() => {
@@ -89,14 +89,7 @@ export default function PDFFilereader({ activeDoc, targetPage }) {
         authFetch(`/files/${encodeURIComponent(activeDoc)}`, { signal: controller.signal })
             .then(async (res) => {
                 if (!res.ok) {
-                    let message = "Could not load this PDF."
-                    try {
-                        const errData = await res.json()
-                        if (errData?.detail) message = errData.detail
-                    } catch {
-                        // ignore non-JSON error bodies
-                    }
-                    throw new Error(message)
+                    throw new Error(await readErrorDetail(res, "Could not load this PDF."))
                 }
                 return res.json()
             })
@@ -113,7 +106,7 @@ export default function PDFFilereader({ activeDoc, targetPage }) {
                 }
             })
         return () => controller.abort()
-    }, [activeDoc])
+    }, [activeDoc, docVersion])
 
     const handleMarkdownStateChange = useCallback(({ loading, pageCount }) => {
         setMarkdownState({ loading, pageCount })
@@ -314,6 +307,7 @@ export default function PDFFilereader({ activeDoc, targetPage }) {
                         {/* Keep PDF Document mounted across PDF <-> Markdown toggles to avoid re-fetching */}
                         <PdfViewer
                             activeDoc={activeDoc}
+                            docVersion={docVersion}
                             fileUrl={pdfUrl}
                             urlError={pdfUrlError}
                             isVisible={viewMode === "pdf"}
@@ -327,6 +321,7 @@ export default function PDFFilereader({ activeDoc, targetPage }) {
                         />
                         <MarkdownViewer
                             activeDoc={activeDoc}
+                            docVersion={docVersion}
                             isActive={viewMode === "markdown"}
                             scrollMode={scrollMode}
                             pageNumber={pageNumber}

@@ -8,7 +8,7 @@ from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, Field, field_validator
 from applog import setup_logging
 from applog.middleware import RequestLoggingMiddleware
 
@@ -40,15 +40,21 @@ setup_logging(level="INFO", log_dir="logs")
 logger = logging.getLogger(__name__)
 
 
+MAX_QUERY_LENGTH = 4000
+MAX_DOC_NAME_LENGTH = 255
+MAX_HISTORY_MESSAGES = 40
+MAX_HISTORY_CONTENT_LENGTH = 20000
+
+
 class HistoryMessage(BaseModel):
     role: Literal["user", "assistant"]
-    content: str
+    content: str = Field(max_length=MAX_HISTORY_CONTENT_LENGTH)
 
 
 class AskRequest(BaseModel):
-    query: str
-    doc_name: str | None = None
-    history: list[HistoryMessage] | None = None
+    query: str = Field(max_length=MAX_QUERY_LENGTH)
+    doc_name: str | None = Field(default=None, max_length=MAX_DOC_NAME_LENGTH)
+    history: list[HistoryMessage] | None = Field(default=None, max_length=MAX_HISTORY_MESSAGES)
 
     @field_validator("query")
     @classmethod
@@ -112,8 +118,9 @@ def get_uploaded_files(user_id: str = Depends(get_current_user)):
     try:
         file_list = list_document_filenames(user_id)
         return {"files": file_list}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except Exception:
+        logger.exception("Failed to list documents for user '%s'", user_id)
+        raise HTTPException(status_code=500, detail="Failed to load documents.")
 
 
 @app.get("/files/{filename}")
@@ -145,7 +152,12 @@ def get_extracted_markdown(filename: str, user_id: str = Depends(get_current_use
     reject_path_traversal(filename)
     safe_name = strip_pdf_suffix(filename)
 
-    raw_json = download_bytes(f"extracts/{user_id}/{safe_name}.json")
+    try:
+        raw_json = download_bytes(f"extracts/{user_id}/{safe_name}.json")
+    except Exception:
+        logger.exception("Failed to download markdown extract for '%s'", filename)
+        raise HTTPException(status_code=502, detail="Failed to load markdown from storage.")
+
     if raw_json:
         try:
             pages = json.loads(raw_json.decode("utf-8"))

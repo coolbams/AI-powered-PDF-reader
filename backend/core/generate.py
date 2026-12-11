@@ -1,6 +1,7 @@
 from dotenv import load_dotenv
 from groq import Groq
 import os
+import threading
 
 from .prompt_builder import SYSTEM_PROMPT
 
@@ -12,13 +13,16 @@ ALLOWED_HISTORY_ROLES = {"user", "assistant"}
 LLM_MODEL_NAME = os.getenv("LLM") or "openai/gpt-oss-20b"
 
 _client = None
+_client_lock = threading.Lock()
 
 
 def get_client() -> Groq:
     """Creates the Groq client on first use and reuses it."""
     global _client
     if _client is None:
-        _client = Groq(api_key=os.getenv("GROQ_API_KEY"))
+        with _client_lock:
+            if _client is None:
+                _client = Groq(api_key=os.getenv("GROQ_API_KEY"))
     return _client
 
 

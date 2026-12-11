@@ -10,13 +10,19 @@ import json
 import logging
 import shutil
 import tempfile
+import threading
 from pathlib import Path
 
 from fastapi import HTTPException, UploadFile
 
 from .embeddings import embed
-from .exceptions import ConfigurationError, DocumentNotFoundError, EmptyCollectionError
-from .filenames import ensure_pdf_filename, strip_pdf_suffix
+from .exceptions import (
+    ConfigurationError,
+    DocumentNotFoundError,
+    EmptyCollectionError,
+    UnextractableDocumentError,
+)
+from .filenames import ensure_pdf_filename, reject_path_traversal, strip_pdf_suffix
 from .generate import stream_response
 from .parser import parse_pdf
 from .prompt_builder import build_prompt
@@ -32,13 +38,16 @@ from .supabase_service import (
 
 logger = logging.getLogger(__name__)
 _retrieval = None
+_retrieval_lock = threading.Lock()
 
 
 def get_retrieval() -> Retrieval:
     """Returns the lazily-initialized Retrieval singleton."""
     global _retrieval
     if _retrieval is None:
-        _retrieval = Retrieval()
+        with _retrieval_lock:
+            if _retrieval is None:
+                _retrieval = Retrieval()
     return _retrieval
 
 
@@ -52,9 +61,10 @@ def validate(file: UploadFile, header: bytes | None = None) -> None:
     if not file.filename or not file.filename.lower().endswith(".pdf"):
         raise HTTPException(status_code=400, detail="Only PDF files are accepted")
     raw_name = Path(file.filename).name
-    stem = raw_name[:-4]
+    stem = strip_pdf_suffix(raw_name)
     if not stem.strip() or stem.strip() in {".", ".."} or ".." in raw_name:
         raise HTTPException(status_code=400, detail="Invalid PDF filename")
+    reject_path_traversal(raw_name)
     if header is not None and not header.startswith(PDF_MAGIC_BYTES):
         raise HTTPException(
             status_code=400,
@@ -100,7 +110,7 @@ async def save(file: UploadFile) -> tuple[Path, str, int]:
 
         logger.info("[Orchestrator] Streamed '%s' (%d bytes) to temp file.", safe_name, size)
         return pdf_path, safe_name, size
-    except Exception:
+    except BaseException:
         shutil.rmtree(tmp_dir, ignore_errors=True)
         raise
 
@@ -117,10 +127,13 @@ def process(pdf_path: Path, filename: str, file_size: int, user_id: str) -> dict
             pages_metadata, chunks_data, page_count = parse_pdf(pdf_path, filename)
         except ConfigurationError as e:
             logger.error("[Orchestrator] Parser configuration error for '%s': %s", filename, e)
-            raise HTTPException(status_code=500, detail=str(e))
+            raise HTTPException(status_code=500, detail="Server configuration error.")
+        except UnextractableDocumentError as e:
+            logger.warning("[Orchestrator] Unextractable PDF '%s': %s", filename, e)
+            raise HTTPException(status_code=422, detail="No extractable text was found in this PDF.")
         except Exception as e:
             logger.exception("[Orchestrator] LlamaParse failed for '%s': %s", filename, e)
-            raise HTTPException(status_code=502, detail=f"Failed to parse PDF via LlamaParse: {e}")
+            raise HTTPException(status_code=502, detail="Failed to parse PDF. Please retry.")
 
         uploaded_paths: list[str] = []
         recorded = False
@@ -131,7 +144,7 @@ def process(pdf_path: Path, filename: str, file_size: int, user_id: str) -> dict
             pdf_storage_path = f"pdfs/{user_id}/{filename}"
             extract_storage_path = f"extracts/{user_id}/{stem}.json"
 
-            upload_bytes(pdf_storage_path, pdf_path.read_bytes(), content_type="application/pdf")
+            upload_bytes(pdf_storage_path, pdf_path, content_type="application/pdf")
             uploaded_paths.append(pdf_storage_path)
             pages_bytes = json.dumps(pages_metadata, indent=2, ensure_ascii=False).encode("utf-8")
             upload_bytes(extract_storage_path, pages_bytes, content_type="application/json")

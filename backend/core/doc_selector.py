@@ -14,15 +14,16 @@ def set_document(selected_file: str, user_id: str) -> dict:
     safe_name = ensure_pdf_filename(selected_file)
 
     expected_path = f"pdfs/{user_id}/{safe_name}"
-    signed_url = create_signed_url(expected_path)
+    try:
+        signed_url = create_signed_url(expected_path)
 
-    if not signed_url:
-        try:
+        if not signed_url:
             doc = get_document_record(selected_file, user_id)
-        except Exception:
-            doc = None
-        if doc and doc.get("file_path") and doc["file_path"] != expected_path:
-            signed_url = create_signed_url(doc["file_path"])
+            if doc and doc.get("file_path") and doc["file_path"] != expected_path:
+                signed_url = create_signed_url(doc["file_path"])
+    except Exception:
+        log.exception("Failed to load document '%s' from storage for user %s", selected_file, user_id)
+        raise HTTPException(status_code=502, detail="Failed to load document from storage.")
 
     if not signed_url:
         log.warning('File "%s" not found in Supabase Storage for user %s', selected_file, user_id)

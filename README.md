@@ -4,8 +4,9 @@ A RAG (Retrieval-Augmented Generation) PDF reader with a React 19 + Vite fronten
 
 ## Architecture
 
-- **Ingestion (`POST /upload`):** Validates `.pdf` extension, 30 MB max size, and `%PDF-` magic bytes in an ephemeral temp directory → parses per-page Markdown via LlamaParse (`llama-cloud`, `cost_effective` default) → uploads the PDF and per-page JSON extract to Supabase Storage (`pdfs/<name>.pdf`, `extracts/<stem>.json`) → records metadata in PostgreSQL (`public.documents`) → splits text (`CHUNK_SIZE=1200`, `CHUNK_OVERLAP=200`) → embeds with `BAAI/bge-small-en-v1.5` (384 dimensions) into Supabase `pgvector` (`public.document_chunks`).
-- **Retrieval & Streaming Chat (`POST /ask/stream`):** Searches `public.match_chunks` RPC (top 20 candidates) → reranks with `cross-encoder/ms-marco-MiniLM-L-6-v2` (top 4 chunks, deduplicated page citations) → sends a `system`-grounded prompt to Groq (`openai/gpt-oss-20b`) and streams SSE events (`sources`, `token`, `done`, `error`).
+- **Auth & Rate Limiting:** Google/GitHub OAuth via Supabase Auth; all API endpoints (except `GET /`) validate a Bearer JWT (`backend/core/auth.py`) and isolate database rows and private Storage paths by `user_id`. Per-user in-memory rate limits (`backend/core/rate_limit.py`) enforce 1 concurrent upload, a 3-minute upload cooldown, 3 PDFs per 3 hours, and 20 chat questions per hour (`429` + `Retry-After`).
+- **Ingestion (`POST /upload`):** Validates `.pdf` extension, non-empty filename stem, 30 MB max size, and `%PDF-` magic bytes in an ephemeral temp directory → parses per-page Markdown via LlamaParse (`llama-cloud`, `cost_effective` default; rejects blank/image-only PDFs) → uploads the PDF and per-page JSON extract to private Supabase Storage (`pdfs/<user_id>/<name>.pdf`, `extracts/<user_id>/<stem>.json`) → records metadata in PostgreSQL (`public.documents`) → splits text (`CHUNK_SIZE=1200`, `CHUNK_OVERLAP=200`) → embeds with Cloudflare Workers AI (`@cf/baai/bge-small-en-v1.5`, 384 dimensions) into Supabase `pgvector` (`public.document_chunks`).
+- **Retrieval & Streaming Chat (`POST /ask/stream`):** Searches `public.match_chunks` RPC scoped to `filter_user_id` (top 20 candidates) → reranks with Cloudflare Workers AI (`@cf/baai/bge-reranker-base`, top 4 chunks, deduplicated page citations) → sends a `system`-grounded prompt to Groq (`openai/gpt-oss-20b`) and streams SSE events (`sources`, `token`, `done`, `error`).
 
 ## Monorepo Structure
 
@@ -13,15 +14,17 @@ A RAG (Retrieval-Augmented Generation) PDF reader with a React 19 + Vite fronten
 AI-powered-PDF-reader/
 ├── backend/
 │   ├── app.py                        # FastAPI server & route handlers
-│   ├── core/                         # Parser, chunker, embeddings, retrieval, reranker, orchestrator
-│   ├── scripts/supabase_schema.sql   # PostgreSQL, pgvector, and Storage bucket setup
+│   ├── core/                         # Auth, rate limiting, parser, chunker, Cloudflare inference, retrieval, orchestrator
+│   ├── scripts/supabase_schema.sql   # PostgreSQL, pgvector, RLS, and private Storage bucket setup
 │   ├── tests/                        # Unit test suite (python -m unittest)
 │   ├── pyproject.toml                # Python dependencies (uv)
 │   └── .env.example                  # Environment variables template
 ├── frontend/
 │   ├── src/
 │   │   ├── App.jsx                   # Top-level app state
-│   │   └── components/               # Header, ThreeBodiedPane, UploadSidebar, PDFFileReader, ChatbotPane
+│   │   ├── lib/supabase.js           # Supabase Auth browser client
+│   │   └── components/               # AuthGate, Header, ThreeBodiedPane, UploadSidebar, viewer/, ChatbotPane
+│   ├── .env.example                  # Frontend environment variables template
 │   ├── package.json                  # Frontend scripts & dependencies
 │   └── vite.config.js                # Vite + Tailwind CSS v4 configuration
 └── README.md
@@ -29,13 +32,15 @@ AI-powered-PDF-reader/
 
 ## API Reference
 
+All routes except `GET /` require `Authorization: Bearer <supabase_access_token>`.
+
 | Method | Endpoint | Description |
 |--------|----------|-------------|
 | `GET` | `/` | Health check |
 | `POST` | `/upload` | Upload, parse, store, and embed a PDF (max 30 MB) |
 | `POST` | `/ask/stream` | Stream grounded LLM answers and page citations over SSE |
-| `GET` | `/list_files` | List stored document names from Supabase PostgreSQL |
-| `GET` | `/files/{filename}` | Redirect (`307`) to a short-lived Supabase signed URL for PDF viewing |
+| `GET` | `/list_files` | List stored document names for the authenticated user |
+| `GET` | `/files/{filename}` | Return `{"url": "<signed_url>"}` for short-lived private PDF viewing |
 | `DELETE` | `/files/{filename}` | Delete document metadata, cascaded vector chunks, and storage objects |
 | `GET` | `/markdown/{filename}` | Return parsed per-page Markdown JSON from Supabase Storage |
 
@@ -44,7 +49,8 @@ AI-powered-PDF-reader/
 ### Prerequisites
 - Python 3.14+ and [uv](https://docs.astral.sh/uv/)
 - Node.js 22+ and npm
-- [Supabase](https://supabase.com/) project (Storage + PostgreSQL with `pgvector`)
+- [Supabase](https://supabase.com/) project (Auth with Google/GitHub OAuth, Storage, and PostgreSQL with `pgvector`)
+- [Cloudflare Workers AI](https://developers.cloudflare.com/workers-ai/) account ID & API token
 - [LlamaCloud API key](https://cloud.llamaindex.ai/)
 - [Groq API key](https://console.groq.com/)
 
@@ -69,7 +75,8 @@ Run [`backend/scripts/supabase_schema.sql`](backend/scripts/supabase_schema.sql)
 ```bash
 cd backend
 cp .env.example .env
-# Fill in SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, LLAMA_CLOUD_API_KEY, GROQ_API_KEY
+# Fill in CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_API_TOKEN, SUPABASE_URL,
+# SUPABASE_SERVICE_ROLE_KEY, LLAMA_CLOUD_API_KEY, and GROQ_API_KEY
 uv sync
 uv run uvicorn app:app --reload --port 8000
 ```
@@ -96,6 +103,8 @@ uv run uvicorn app:app --reload --port 8000
 
 ```bash
 cd frontend
+cp .env.example .env
+# Fill in VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY (plus optional VITE_API_URL)
 npm install
 npm run dev
 ```
@@ -108,8 +117,8 @@ Runs on `http://localhost:5173` (configurable backend URL via `VITE_API_URL`, de
 # Backend unit tests
 cd backend && uv run python -m unittest discover -s tests -p "test_*.py" -v
 
-# Frontend lint & build
-cd frontend && npm run lint && npm run build
+# Frontend lint, tests & build
+cd frontend && npm run lint && npm test && npm run build
 ```
 
 ## License

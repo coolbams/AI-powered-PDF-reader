@@ -3,7 +3,7 @@ import { AlertCircle, Bot, Send, UserRound, FileText, PanelRight } from "lucide-
 import { Button } from "@base-ui/react/button"
 import { marked } from "marked"
 import DOMPurify from "dompurify"
-import { authFetch } from "../lib/supabase"
+import { authFetch, readErrorDetail } from "../lib/supabase"
 import { readSseStream } from "../lib/sse"
 
 const ChatMessage = memo(function ChatMessage({ message, isStreaming, onJumpToPage }) {
@@ -69,7 +69,7 @@ const ChatMessage = memo(function ChatMessage({ message, isStreaming, onJumpToPa
     )
 })
 
-export default function ChatbotPane({ activeDoc, onJumpToPage, isCollapsed = false, onToggleCollapse }) {
+export default function ChatbotPane({ activeDoc, docVersion = 0, onJumpToPage, isCollapsed = false, onToggleCollapse }) {
     const [messages, setMessages] = useState([])
     const [draft, setDraft] = useState("")
     const [isLoading, setIsLoading] = useState(false)
@@ -87,7 +87,7 @@ export default function ChatbotPane({ activeDoc, onJumpToPage, isCollapsed = fal
         shouldAutoScrollRef.current = true
 
         return () => requestControllerRef.current?.abort()
-    }, [activeDoc])
+    }, [activeDoc, docVersion])
 
     useEffect(() => {
         if (!isCollapsed && shouldAutoScrollRef.current) {
@@ -107,7 +107,7 @@ export default function ChatbotPane({ activeDoc, onJumpToPage, isCollapsed = fal
         const query = draft.trim()
         if (!activeDoc || !query || isLoading) return
 
-        const history = messages.map(({ role, content }) => ({ role, content }))
+        const history = messages.slice(-40).map(({ role, content }) => ({ role, content }))
         const userMessage = {
             id: crypto.randomUUID(),
             role: "user",
@@ -140,14 +140,7 @@ export default function ChatbotPane({ activeDoc, onJumpToPage, isCollapsed = fal
             })
 
             if (!response.ok) {
-                let message = "Failed to connect to the streaming server."
-                try {
-                    const errData = await response.json()
-                    if (errData?.detail) message = errData.detail
-                } catch {
-                    // ignore non-JSON error bodies
-                }
-                throw new Error(message)
+                throw new Error(await readErrorDetail(response, "Failed to connect to the streaming server."))
             }
 
             await readSseStream(response.body.getReader(), {
