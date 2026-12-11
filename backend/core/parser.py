@@ -1,7 +1,7 @@
 """
 parser.py
 Parses PDFs using LlamaParse via the unified `llama_cloud` SDK (`expand=["markdown"]`),
-returning per-page JSON metadata and LangChain-compatible chunk dicts in memory.
+returning per-page JSON metadata and chunk dicts in memory.
 """
 
 import logging
@@ -94,11 +94,7 @@ def parse_pdf(pdf_path: Path, filename: str) -> tuple[list[dict], list[dict], in
     page_count = len(pages_metadata)
     logger.info("[Parser] Parsed %d pages from '%s' via LlamaParse", page_count, filename)
 
-    chunks_results = chunk_pages(chunker_pages, stem)
-    chunks_data = [
-        {"text": c.page_content, "metadata": c.metadata}
-        for c in chunks_results
-    ]
+    chunks_data = chunk_pages(chunker_pages, stem)
     if not chunks_data:
         raise UnextractableDocumentError(f"No extractable text found in '{filename}'.")
 

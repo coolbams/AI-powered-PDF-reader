@@ -17,6 +17,8 @@ SUPABASE_BUCKET = os.getenv("SUPABASE_STORAGE_BUCKET") or "pdf-reader"
 
 _supabase_client = None
 _supabase_client_lock = threading.Lock()
+_STORAGE_REMOVE_BATCH_SIZE = 100
+_STORAGE_LIST_PAGE_SIZE = 100
 
 
 def is_supabase_enabled() -> bool:
@@ -100,19 +102,60 @@ def download_bytes(storage_path: str, bucket_name: str | None = None) -> bytes |
 
 
 def delete_storage_files(storage_paths: list[str], bucket_name: str | None = None) -> bool:
-    """Deletes files from Supabase Storage."""
+    """Deletes files from Supabase Storage in batches."""
     client = get_supabase_client()
-    if not storage_paths:
+    paths = list(dict.fromkeys(p.lstrip("/") for p in storage_paths if p and p.lstrip("/")))
+    if not paths:
         return False
 
     bucket = bucket_name or SUPABASE_BUCKET
     try:
-        paths = [p.lstrip("/") for p in storage_paths]
-        client.storage.from_(bucket).remove(paths)
+        storage_bucket = client.storage.from_(bucket)
+        for i in range(0, len(paths), _STORAGE_REMOVE_BATCH_SIZE):
+            storage_bucket.remove(paths[i:i + _STORAGE_REMOVE_BATCH_SIZE])
         return True
     except Exception as e:
-        logger.warning("Failed to delete files %s from Supabase Storage: %s", storage_paths, e)
+        logger.warning("Failed to delete files %s from Supabase Storage: %s", paths, e)
         return False
+
+
+def list_storage_prefix(prefix: str, bucket_name: str | None = None) -> list[str]:
+    """Lists all file object paths under a Supabase Storage prefix using pagination."""
+    client = get_supabase_client()
+    bucket = bucket_name or SUPABASE_BUCKET
+    normalized_prefix = prefix.strip("/")
+    storage_bucket = client.storage.from_(bucket)
+    paths: list[str] = []
+    offset = 0
+
+    while True:
+        try:
+            entries = storage_bucket.list(
+                normalized_prefix,
+                {"limit": _STORAGE_LIST_PAGE_SIZE, "offset": offset},
+            )
+        except Exception as e:
+            if _is_storage_not_found(e):
+                return paths
+            logger.warning("Failed to list Supabase Storage prefix '%s': %s", normalized_prefix, e)
+            raise
+
+        if not entries or not isinstance(entries, list):
+            break
+
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            name = entry.get("name")
+            if not name or entry.get("id") is None:
+                continue
+            paths.append(f"{normalized_prefix}/{name}" if normalized_prefix else name)
+
+        if len(entries) < _STORAGE_LIST_PAGE_SIZE:
+            break
+        offset += len(entries)
+
+    return paths
 
 
 def create_signed_url(
@@ -215,8 +258,6 @@ def delete_document_record(filename: str, user_id: str) -> bool:
             return False
 
         target_filename = doc.get("filename") or filename
-        client.table("documents").delete().eq("user_id", user_id).eq("filename", target_filename).execute()
-
         storage_paths = [
             doc.get("file_path"),
             doc.get("json_extract_path"),
@@ -224,14 +265,43 @@ def delete_document_record(filename: str, user_id: str) -> bool:
         valid_paths = [p for p in storage_paths if p]
         if valid_paths and not delete_storage_files(valid_paths):
             logger.error(
-                "Deleted DB record for '%s' (user %s) but failed to remove storage files %s",
+                "Failed to remove storage files %s for '%s' (user %s); keeping DB record for retry",
+                valid_paths,
                 target_filename,
                 user_id,
-                valid_paths,
             )
             raise RuntimeError(f"Failed to delete storage assets for '{target_filename}'.")
+
+        client.table("documents").delete().eq("user_id", user_id).eq("filename", target_filename).execute()
 
         return True
     except Exception as e:
         logger.warning("Failed to delete document '%s' from Supabase: %s", filename, e)
         raise
+
+
+def delete_user_account(user_id: str) -> None:
+    """Deletes all Supabase Storage objects for user_id and hard-deletes the auth user."""
+    client = get_supabase_client()
+    res = (
+        client.table("documents")
+        .select("file_path, json_extract_path")
+        .eq("user_id", user_id)
+        .execute()
+    )
+    collected: list[str] = []
+    for row in res.data or []:
+        if row.get("file_path"):
+            collected.append(row["file_path"])
+        if row.get("json_extract_path"):
+            collected.append(row["json_extract_path"])
+
+    collected.extend(list_storage_prefix(f"pdfs/{user_id}"))
+    collected.extend(list_storage_prefix(f"extracts/{user_id}"))
+
+    all_paths = list(dict.fromkeys(p.lstrip("/") for p in collected if p and p.lstrip("/")))
+    if all_paths and not delete_storage_files(all_paths):
+        raise RuntimeError(f"Failed to delete storage assets for user '{user_id}'.")
+
+    client.auth.admin.delete_user(user_id, should_soft_delete=False)
+    logger.info("Deleted user account '%s' and %d storage objects.", user_id, len(all_paths))

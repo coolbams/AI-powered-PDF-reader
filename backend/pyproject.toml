@@ -12,15 +12,13 @@ dependencies = [
     "python-dotenv>=1.2.3",
     "fastapi[standard]>=0.141.1",
     "groq>=1.7.0",
-    "langchain-text-splitters>=1.1.2",
     "llama-cloud>=2.20.0",
     "httpx>=0.28.1",
     "supabase>=2.34.1",
 ]
 
-[build-system]
-requires = ["uv_build>=0.12.5,<0.13.0"]
-build-backend = "uv_build"
+[tool.uv]
+package = false
 
 [tool.uv.sources]
 applog = { git = "https://github.com/coolbams/appLog", rev = "v0.1.0" }

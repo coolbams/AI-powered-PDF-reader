@@ -33,6 +33,7 @@ class UserRateLimiter:
         self._lock = threading.Lock()
         self._uploads: dict[str, list[float]] = {}
         self._in_flight_uploads: set[str] = set()
+        self._deleting_users: set[str] = set()
         self._chats: dict[str, list[float]] = {}
 
     def _prune_stale_uploads(self, now: float) -> None:
@@ -52,6 +53,12 @@ class UserRateLimiter:
         with self._lock:
             now = self._clock()
             self._prune_stale_uploads(now)
+
+            if user_id in self._deleting_users:
+                raise HTTPException(
+                    status_code=409,
+                    detail="Account deletion is in progress.",
+                )
 
             if user_id in self._in_flight_uploads:
                 raise HTTPException(
@@ -121,11 +128,49 @@ class UserRateLimiter:
             timestamps.append(now)
             self._chats[user_id] = timestamps
 
+    def has_in_flight_upload(self, user_id: str) -> bool:
+        """Returns True if user_id currently has an upload in flight."""
+        with self._lock:
+            return user_id in self._in_flight_uploads
+
+    def reserve_account_deletion(self, user_id: str) -> None:
+        """Blocks concurrent uploads/deletions while account deletion runs for user_id."""
+        with self._lock:
+            if user_id in self._in_flight_uploads:
+                raise HTTPException(
+                    status_code=409,
+                    detail="Cannot delete account while an upload is in progress. Please wait and try again.",
+                )
+            if user_id in self._deleting_users:
+                raise HTTPException(
+                    status_code=409,
+                    detail="Account deletion is already in progress.",
+                )
+            self._deleting_users.add(user_id)
+
+    def finish_account_deletion(self, user_id: str, deleted: bool) -> None:
+        """Releases the deletion lock and clears user rate-limit state when deleted."""
+        with self._lock:
+            self._deleting_users.discard(user_id)
+            if deleted:
+                self._uploads.pop(user_id, None)
+                self._in_flight_uploads.discard(user_id)
+                self._chats.pop(user_id, None)
+
+    def clear_user(self, user_id: str) -> None:
+        """Removes all in-memory rate-limit state for user_id."""
+        with self._lock:
+            self._uploads.pop(user_id, None)
+            self._in_flight_uploads.discard(user_id)
+            self._deleting_users.discard(user_id)
+            self._chats.pop(user_id, None)
+
     def reset(self) -> None:
         """Clears all recorded state (used by unit tests)."""
         with self._lock:
             self._uploads.clear()
             self._in_flight_uploads.clear()
+            self._deleting_users.clear()
             self._chats.clear()
 
 

@@ -2,7 +2,7 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 from core.exceptions import DocumentNotFoundError, EmptyCollectionError
-from core.retrieval import Retrieval
+from core.retrieval import search
 
 
 class TestRetrieval(unittest.TestCase):
@@ -29,8 +29,7 @@ class TestRetrieval(unittest.TestCase):
 
         mock_embed = MagicMock(return_value=[0.5, 0.5])
 
-        retrieval = Retrieval(embed_fn=mock_embed)
-        results = retrieval.search("What is this?", user_id="user-123", top_k=10, doc_name="sample.pdf")
+        results = search("What is this?", user_id="user-123", top_k=10, doc_name="sample.pdf", embed_fn=mock_embed)
 
         mock_embed.assert_called_once_with("What is this?")
         mock_client.table.assert_not_called()
@@ -61,8 +60,7 @@ class TestRetrieval(unittest.TestCase):
         mock_client.rpc.return_value.execute.return_value = MagicMock(data=[])
         mock_get_client.return_value = mock_client
 
-        retrieval = Retrieval()
-        retrieval.search("remote query", user_id="user-123")
+        search("remote query", user_id="user-123")
 
         mock_embed_texts.assert_called_once_with(["remote query"], mode="query")
         self.assertEqual(mock_client.rpc.call_args[0][1]["query_embedding"], [0.25, 0.75])
@@ -77,10 +75,9 @@ class TestRetrieval(unittest.TestCase):
         mock_get_client.return_value = mock_client
 
         mock_embed = MagicMock(return_value=[0.5, 0.5])
-        retrieval = Retrieval(embed_fn=mock_embed)
 
         with self.assertRaises(EmptyCollectionError):
-            retrieval.search("anything", user_id="user-123", doc_name="missing")
+            search("anything", user_id="user-123", doc_name="missing", embed_fn=mock_embed)
 
     @patch("core.retrieval.get_supabase_client")
     def test_search_raises_document_not_found_when_other_docs_exist(self, mock_get_client):
@@ -97,10 +94,9 @@ class TestRetrieval(unittest.TestCase):
         mock_get_client.return_value = mock_client
 
         mock_embed = MagicMock(return_value=[0.5, 0.5])
-        retrieval = Retrieval(embed_fn=mock_embed)
 
         with self.assertRaises(DocumentNotFoundError):
-            retrieval.search("anything", user_id="user-123", doc_name="missing")
+            search("anything", user_id="user-123", doc_name="missing", embed_fn=mock_embed)
 
     @patch("core.retrieval.get_supabase_client")
     def test_search_preserves_dots_in_doc_name(self, mock_get_client):
@@ -116,8 +112,7 @@ class TestRetrieval(unittest.TestCase):
 
             mock_embed = MagicMock(return_value=[0.1, 0.2])
 
-            retrieval = Retrieval(embed_fn=mock_embed)
-            retrieval.search("query", user_id="user-123", doc_name=raw_name)
+            search("query", user_id="user-123", doc_name=raw_name, embed_fn=mock_embed)
 
             mock_table.select.return_value.eq.assert_called_with("user_id", "user-123")
             mock_table.select.return_value.eq.return_value.eq.assert_called_with("doc_name", "Chapter 2.1 Notes")

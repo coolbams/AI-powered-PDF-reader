@@ -16,6 +16,5 @@ wheels/
 
 # Runtime and data directories
 Media/
-Embedding_Model/
 Chroma_DB/
 logs/

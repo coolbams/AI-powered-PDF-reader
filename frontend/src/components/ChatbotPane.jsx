@@ -6,6 +6,10 @@ import DOMPurify from "dompurify"
 import { authFetch, readErrorDetail } from "../lib/supabase"
 import { readSseStream } from "../lib/sse"
 
+const MAX_QUERY_LENGTH = 4000
+const MAX_HISTORY_MESSAGES = 40
+const MAX_HISTORY_CONTENT_LENGTH = 20000
+
 const ChatMessage = memo(function ChatMessage({ message, isStreaming, onJumpToPage }) {
     const sanitizedHtml = useMemo(
         () =>
@@ -106,8 +110,23 @@ export default function ChatbotPane({ activeDoc, docVersion = 0, onJumpToPage, i
 
         const query = draft.trim()
         if (!activeDoc || !query || isLoading) return
+        if (query.length > MAX_QUERY_LENGTH) {
+            setError(`Question must be ${MAX_QUERY_LENGTH} characters or fewer.`)
+            return
+        }
 
-        const history = messages.slice(-40).map(({ role, content }) => ({ role, content }))
+        const history = messages
+            .filter(
+                (msg) =>
+                    (msg.role === "user" || msg.role === "assistant") &&
+                    typeof msg.content === "string" &&
+                    msg.content.trim()
+            )
+            .slice(-MAX_HISTORY_MESSAGES)
+            .map(({ role, content }) => ({
+                role,
+                content: content.slice(0, MAX_HISTORY_CONTENT_LENGTH),
+            }))
         const userMessage = {
             id: crypto.randomUUID(),
             role: "user",
@@ -131,6 +150,26 @@ export default function ChatbotPane({ activeDoc, docVersion = 0, onJumpToPage, i
         setError("")
         setIsLoading(true)
         let receivedTokens = false
+        let pendingTokens = ""
+        let flushRafId = null
+
+        const flushTokens = () => {
+            if (flushRafId !== null) {
+                cancelAnimationFrame(flushRafId)
+                flushRafId = null
+            }
+            if (!pendingTokens) return
+            const batch = pendingTokens
+            pendingTokens = ""
+            setMessages((prev) =>
+                prev.map((msg) =>
+                    msg.id === assistantMessageId
+                        ? { ...msg, content: msg.content + batch }
+                        : msg
+                )
+            )
+        }
+
         try {
             const response = await authFetch("/ask/stream", {
                 method: "POST",
@@ -154,22 +193,24 @@ export default function ChatbotPane({ activeDoc, docVersion = 0, onJumpToPage, i
                     )
                 },
                 onToken: (token) => {
-                    if (token) {
-                        receivedTokens = true
+                    if (!token) return
+                    receivedTokens = true
+                    pendingTokens += token
+                    if (flushRafId === null) {
+                        flushRafId = requestAnimationFrame(() => {
+                            flushRafId = null
+                            flushTokens()
+                        })
                     }
-                    setMessages((prev) =>
-                        prev.map((msg) =>
-                            msg.id === assistantMessageId
-                                ? { ...msg, content: msg.content + token }
-                                : msg
-                        )
-                    )
                 },
             })
+            flushTokens()
         } catch (requestError) {
             if (controller.signal.aborted) return
 
-            if (!receivedTokens) {
+            if (receivedTokens) {
+                flushTokens()
+            } else {
                 setMessages((currentMessages) =>
                     currentMessages.filter(
                         (message) => message.id !== userMessage.id && message.id !== assistantMessageId
@@ -179,6 +220,10 @@ export default function ChatbotPane({ activeDoc, docVersion = 0, onJumpToPage, i
             }
             setError(requestError.message || "Something went wrong. Please try again.")
         } finally {
+            if (flushRafId !== null) {
+                cancelAnimationFrame(flushRafId)
+                flushRafId = null
+            }
             if (requestControllerRef.current === controller) {
                 requestControllerRef.current = null
                 setIsLoading(false)
@@ -291,6 +336,7 @@ export default function ChatbotPane({ activeDoc, docVersion = 0, onJumpToPage, i
                             placeholder={activeDoc ? "Ask about this document..." : "Select a document first"}
                             aria-label="Ask a question about the selected document"
                             disabled={!activeDoc || isLoading}
+                            maxLength={MAX_QUERY_LENGTH}
                             rows={1}
                             className="field-sizing-content max-h-32 min-h-10 w-full flex-1 resize-none border-0 bg-transparent px-2 py-2 text-sm text-white outline-none placeholder:text-zinc-500 disabled:cursor-not-allowed disabled:opacity-50"
                         />

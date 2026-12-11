@@ -1,8 +1,34 @@
-import { useEffect, useMemo, useRef, useState } from "react"
+import { memo, useEffect, useMemo, useRef, useState } from "react"
 import { marked } from "marked"
 import DOMPurify from "dompurify"
-import { authFetch } from "../../lib/supabase"
+import { authFetch, readErrorDetail } from "../../lib/supabase"
 import { getMaxPageNumber } from "../../lib/viewerUtils"
+
+const MarkdownPageCard = memo(function MarkdownPageCard({ page }) {
+    const html = useMemo(
+        () => DOMPurify.sanitize(marked.parse(page.text || "")),
+        [page.text]
+    )
+
+    return (
+        <section
+            id={`md-page-${page.page_number}`}
+            data-md-page="true"
+            data-page-num={page.page_number}
+            className="p-8 bg-[#181818] rounded-2xl border border-zinc-800 shadow-xl"
+        >
+            <div className="border-b border-zinc-800/80 pb-2 mb-4 select-none">
+                <span className="text-xs font-mono text-zinc-500 tracking-wider">
+                    PAGE {page.page_number}
+                </span>
+            </div>
+            <div
+                className="markdown-body"
+                dangerouslySetInnerHTML={{ __html: html }}
+            />
+        </section>
+    )
+})
 
 export default function MarkdownViewer({
     activeDoc,
@@ -14,6 +40,7 @@ export default function MarkdownViewer({
 }) {
     const [markdownPages, setMarkdownPages] = useState([])
     const [markdownLoading, setMarkdownLoading] = useState(false)
+    const [markdownError, setMarkdownError] = useState("")
     const loadedMarkdownDocRef = useRef(null)
     const docKey = activeDoc ? `${activeDoc}::${docVersion}` : null
 
@@ -21,6 +48,7 @@ export default function MarkdownViewer({
         loadedMarkdownDocRef.current = null
         setMarkdownPages([])
         setMarkdownLoading(false)
+        setMarkdownError("")
     }, [docKey])
 
     const maxPageNumber = useMemo(() => getMaxPageNumber(markdownPages), [markdownPages])
@@ -35,11 +63,17 @@ export default function MarkdownViewer({
 
         const controller = new AbortController()
         setMarkdownLoading(true)
+        setMarkdownError("")
         authFetch(`/markdown/${encodeURIComponent(activeDoc)}`, {
             signal: controller.signal,
         })
-            .then((res) => {
-                if (!res.ok) throw new Error("Markdown not found")
+            .then(async (res) => {
+                if (res.status === 404) {
+                    return { pages: [] }
+                }
+                if (!res.ok) {
+                    throw new Error(await readErrorDetail(res, "Could not load markdown preview."))
+                }
                 return res.json()
             })
             .then((data) => {
@@ -52,6 +86,7 @@ export default function MarkdownViewer({
             .catch((err) => {
                 if (err.name !== "AbortError" && !controller.signal.aborted) {
                     setMarkdownPages([])
+                    setMarkdownError(err.message || "Could not load markdown preview.")
                 }
             })
             .finally(() => {
@@ -64,26 +99,21 @@ export default function MarkdownViewer({
         }
     }, [isActive, activeDoc, docKey])
 
-    const sanitizedMarkdownPages = useMemo(
-        () =>
-            markdownPages.map((page) => ({
-                ...page,
-                html: DOMPurify.sanitize(marked.parse(page.text || "")),
-            })),
-        [markdownPages]
-    )
-
     if (!isActive) return null
 
     const isVertical = scrollMode === "vertical"
-    const curPage = isVertical ? null : sanitizedMarkdownPages.find((p) => p.page_number === pageNumber)
-    const pagesToRender = isVertical ? sanitizedMarkdownPages : curPage ? [curPage] : []
+    const curPage = isVertical ? null : markdownPages.find((p) => p.page_number === pageNumber)
+    const pagesToRender = isVertical ? markdownPages : curPage ? [curPage] : []
 
     return (
         <div className="w-full px-2 py-2 flex flex-col items-center">
             {markdownLoading ? (
                 <p className="text-sm text-gray-400 my-8">Loading markdown preview...</p>
-            ) : sanitizedMarkdownPages.length === 0 ? (
+            ) : markdownError ? (
+                <p className="text-sm text-red-400 my-8 text-center" role="alert">
+                    {markdownError}
+                </p>
+            ) : markdownPages.length === 0 ? (
                 <div className="text-gray-400 text-sm my-8">No markdown extract found for this document.</div>
             ) : pagesToRender.length === 0 ? (
                 <div className="w-full max-w-4xl flex flex-col gap-6">
@@ -94,23 +124,7 @@ export default function MarkdownViewer({
             ) : (
                 <div className={`w-full max-w-4xl flex flex-col gap-6 ${isVertical ? "pb-12" : ""}`}>
                     {pagesToRender.map((page) => (
-                        <section
-                            key={page.page_number}
-                            id={`md-page-${page.page_number}`}
-                            data-md-page="true"
-                            data-page-num={page.page_number}
-                            className="p-8 bg-[#181818] rounded-2xl border border-zinc-800 shadow-xl"
-                        >
-                            <div className="border-b border-zinc-800/80 pb-2 mb-4 select-none">
-                                <span className="text-xs font-mono text-zinc-500 tracking-wider">
-                                    PAGE {page.page_number}
-                                </span>
-                            </div>
-                            <div
-                                className="markdown-body"
-                                dangerouslySetInnerHTML={{ __html: page.html }}
-                            />
-                        </section>
+                        <MarkdownPageCard key={page.page_number} page={page} />
                     ))}
                 </div>
             )}

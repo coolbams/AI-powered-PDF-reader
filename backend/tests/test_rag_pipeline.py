@@ -2,7 +2,7 @@ import json
 import unittest
 from unittest.mock import MagicMock, patch
 
-from core.chunker import chunk_pages
+from core.chunker import CHUNK_SIZE, chunk_pages, split_text
 from core.exceptions import DocumentNotFoundError, EmptyCollectionError
 from core.generate import stream_response
 from core.orchestrator import stream_query
@@ -15,14 +15,26 @@ class TestChunker(unittest.TestCase):
         pages = [
             {"page_number": 1, "metadata": {"page_number": 1}, "text": "A " * 800},
             {"page_number": 2, "metadata": {"page_number": 2}, "text": "Short page."},
+            {"page_number": 3, "metadata": {"page_number": 3}, "text": "   \n  "},
         ]
         chunks = chunk_pages(pages, "book.v1")
         self.assertGreater(len(chunks), 2)
-        self.assertEqual(chunks[0].metadata, {"page_number": 1, "doc_name": "book.v1"})
-        self.assertEqual(chunks[-1].metadata, {"page_number": 2, "doc_name": "book.v1"})
+        self.assertEqual(chunks[0]["metadata"], {"page_number": 1, "doc_name": "book.v1"})
+        self.assertEqual(chunks[-1]["metadata"], {"page_number": 2, "doc_name": "book.v1"})
+        self.assertEqual(chunks[-1]["text"], "Short page.")
+        self.assertTrue(all(0 < len(c["text"]) <= CHUNK_SIZE for c in chunks))
 
     def test_chunk_pages_handles_empty_input(self):
         self.assertEqual(chunk_pages([], "empty"), [])
+
+    def test_split_text_preserves_word_boundaries_overlap_and_long_tokens(self):
+        chunks = split_text("The quick brown fox jumps over", chunk_size=20, chunk_overlap=5)
+        self.assertEqual(chunks, ["The quick brown fox", "fox jumps over"])
+
+        long_token_chunks = split_text("abcdefghij", chunk_size=4, chunk_overlap=1)
+        self.assertEqual(long_token_chunks, ["abcd", "defg", "ghij"])
+
+        self.assertEqual(split_text("   \n\t "), [])
 
 
 class TestReranker(unittest.TestCase):
@@ -61,9 +73,9 @@ class TestPromptBuilder(unittest.TestCase):
 class TestStreamQueryPipeline(unittest.TestCase):
     @patch("core.orchestrator.stream_response", return_value=iter(["Hello ", "world"]))
     @patch("core.orchestrator.rerank")
-    @patch("core.orchestrator.get_retrieval")
-    def test_stream_query_emits_sources_tokens_and_done(self, mock_get_retrieval, mock_rerank, mock_stream):
-        mock_get_retrieval.return_value.search.return_value = [
+    @patch("core.orchestrator.search")
+    def test_stream_query_emits_sources_tokens_and_done(self, mock_search, mock_rerank, mock_stream):
+        mock_search.return_value = [
             {"text": "ctx", "metadata": {"page_number": 4}}
         ]
         mock_rerank.return_value = [{"text": "ctx", "metadata": {"page_number": 4}}]
@@ -79,33 +91,33 @@ class TestStreamQueryPipeline(unittest.TestCase):
             ],
         )
 
-    @patch("core.orchestrator.get_retrieval")
-    def test_stream_query_emits_error_on_empty_collection_or_missing_doc(self, mock_get_retrieval):
-        mock_get_retrieval.return_value.search.side_effect = EmptyCollectionError("empty")
+    @patch("core.orchestrator.search")
+    def test_stream_query_emits_error_on_empty_collection_or_missing_doc(self, mock_search):
+        mock_search.side_effect = EmptyCollectionError("empty")
         events = [json.loads(line.removeprefix("data: ").strip()) for line in stream_query("q", user_id="user-123")]
         self.assertEqual(events[0]["type"], "error")
         self.assertIn("No documents", events[0]["detail"])
 
-        mock_get_retrieval.return_value.search.side_effect = DocumentNotFoundError("Missing book")
+        mock_search.side_effect = DocumentNotFoundError("Missing book")
         events2 = [json.loads(line.removeprefix("data: ").strip()) for line in stream_query("q", user_id="user-123", doc_name="x")]
         self.assertEqual(events2, [{"type": "error", "detail": "Missing book"}])
 
     @patch("core.orchestrator.rerank", return_value=[])
-    @patch("core.orchestrator.get_retrieval")
-    def test_stream_query_emits_error_when_rerank_returns_empty(self, mock_get_retrieval, mock_rerank):
-        mock_get_retrieval.return_value.search.return_value = []
+    @patch("core.orchestrator.search")
+    def test_stream_query_emits_error_when_rerank_returns_empty(self, mock_search, mock_rerank):
+        mock_search.return_value = []
         events = [json.loads(line.removeprefix("data: ").strip()) for line in stream_query("q", user_id="user-123")]
         self.assertEqual(events, [{"type": "error", "detail": "No relevant content found in the documents."}])
 
     @patch("core.orchestrator.stream_response")
     @patch("core.orchestrator.rerank")
-    @patch("core.orchestrator.get_retrieval")
-    def test_stream_query_emits_error_on_mid_stream_failure(self, mock_get_retrieval, mock_rerank, mock_stream):
+    @patch("core.orchestrator.search")
+    def test_stream_query_emits_error_on_mid_stream_failure(self, mock_search, mock_rerank, mock_stream):
         def failing_stream(*args, **kwargs):
             yield "partial"
             raise RuntimeError("Groq dropped")
 
-        mock_get_retrieval.return_value.search.return_value = [{"text": "ctx", "metadata": {"page_number": 2}}]
+        mock_search.return_value = [{"text": "ctx", "metadata": {"page_number": 2}}]
         mock_rerank.return_value = [{"text": "ctx", "metadata": {"page_number": 2}}]
         mock_stream.side_effect = failing_stream
 

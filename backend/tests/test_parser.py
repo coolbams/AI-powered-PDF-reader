@@ -48,7 +48,7 @@ class TestParser(unittest.TestCase):
         )
         mock_get_client.return_value = mock_client
         mock_chunk.return_value = [
-            SimpleNamespace(page_content="# Page 1", metadata={"page_number": 1, "doc_name": "sample"})
+            {"text": "# Page 1", "metadata": {"page_number": 1, "doc_name": "sample"}}
         ]
 
         try:
@@ -88,7 +88,7 @@ class TestParser(unittest.TestCase):
 
     @patch(
         "core.parser.chunk_pages",
-        return_value=[SimpleNamespace(page_content="# Good", metadata={"page_number": 1, "doc_name": "partial"})],
+        return_value=[{"text": "# Good", "metadata": {"page_number": 1, "doc_name": "partial"}}],
     )
     @patch("core.parser.get_llama_client")
     def test_parse_pdf_skips_failed_pages(self, mock_get_client, mock_chunk):
@@ -156,7 +156,7 @@ class TestParser(unittest.TestCase):
 
     @patch(
         "core.parser.chunk_pages",
-        return_value=[SimpleNamespace(page_content="Content", metadata={"page_number": 1, "doc_name": "agentic"})],
+        return_value=[{"text": "Content", "metadata": {"page_number": 1, "doc_name": "agentic"}}],
     )
     @patch("core.parser.get_llama_client")
     def test_parse_pdf_respects_env_tier_and_version(self, mock_get_client, mock_chunk):
