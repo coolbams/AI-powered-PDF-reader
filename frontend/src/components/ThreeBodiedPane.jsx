@@ -10,6 +10,7 @@ import {
     SIDE_CONFIG,
     clamp,
     clampSidePct,
+    getCompactPanelClass,
     parseSavedPanelSizes,
 } from "../lib/layoutUtils";
 import { useMediaQuery } from "../lib/useMediaQuery";
@@ -296,9 +297,7 @@ export default function ThreeBodiedPane({ activeDoc, onSelectDoc }) {
                     inert={isCompact && activeTab !== "sources"}
                     className={
                         isCompact
-                            ? activeTab === "sources"
-                                ? "w-full h-full min-h-0 min-w-0"
-                                : "invisible pointer-events-none absolute inset-0 w-full h-full min-h-0 min-w-0"
+                            ? getCompactPanelClass(activeTab === "sources")
                             : collapsed.left
                                 ? `h-full min-h-0 min-w-0 shrink-0 ${widthTransitionClass}`
                                 : `h-full min-h-0 min-w-[200px] max-w-[440px] shrink ${widthTransitionClass}`
@@ -338,9 +337,7 @@ export default function ThreeBodiedPane({ activeDoc, onSelectDoc }) {
                     inert={isCompact && activeTab !== "reader"}
                     className={
                         isCompact
-                            ? activeTab === "reader"
-                                ? "w-full h-full min-h-0 min-w-0"
-                                : "invisible pointer-events-none absolute inset-0 w-full h-full min-h-0 min-w-0"
+                            ? getCompactPanelClass(activeTab === "reader")
                             : "flex-1 h-full min-h-0 min-w-[360px]"
                     }
                 >
@@ -385,9 +382,7 @@ export default function ThreeBodiedPane({ activeDoc, onSelectDoc }) {
                     inert={isCompact && activeTab !== "chat"}
                     className={
                         isCompact
-                            ? activeTab === "chat"
-                                ? "w-full h-full min-h-0 min-w-0"
-                                : "invisible pointer-events-none absolute inset-0 w-full h-full min-h-0 min-w-0"
+                            ? getCompactPanelClass(activeTab === "chat")
                             : collapsed.right
                                 ? `h-full min-h-0 min-w-0 shrink-0 ${widthTransitionClass}`
                                 : `h-full min-h-0 min-w-[260px] max-w-[560px] shrink ${widthTransitionClass}`

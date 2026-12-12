@@ -153,36 +153,42 @@ export default function UploadSidebar({ activeDoc, onSelectDoc, onDocUploaded, i
 
     return (
         <div className="relative flex flex-col w-full h-full rounded-2xl bg-[#1F1F1F] overflow-hidden" id="upload-sidebar-container">
-            <button
-                type="button"
-                onClick={onToggleCollapse}
-                aria-label="Expand sources panel"
-                title="Expand sources panel"
-                aria-hidden={!isCollapsed}
-                tabIndex={isCollapsed ? 0 : -1}
-                className={`group absolute inset-0 flex h-full w-full flex-col items-center justify-center gap-2 rounded-2xl bg-[#1F1F1F] px-1 hover:bg-[#262626] transition-[opacity,transform,visibility,background-color] duration-200 ease-out motion-reduce:transition-none cursor-pointer select-none ${
-                    isCollapsed
-                        ? "opacity-100 scale-100 visible pointer-events-auto delay-75"
-                        : "opacity-0 scale-95 invisible pointer-events-none"
-                }`}
-            >
-                <span className="relative flex h-10 w-10 items-center justify-center rounded-full bg-zinc-800 border border-zinc-700/60 text-amber-50 transition-all duration-150 group-hover:scale-105 group-hover:bg-zinc-700/80 group-active:scale-95 motion-reduce:transition-none">
-                    <Files className="h-5 w-5" aria-hidden="true" />
-                    {isUploading && (
-                        <span className="absolute -top-0.5 -right-0.5 h-2.5 w-2.5 rounded-full bg-blue-400 animate-pulse ring-2 ring-[#1F1F1F]" />
-                    )}
-                </span>
-                <span className="text-[11px] font-medium text-gray-300 group-hover:text-white transition-colors">Sources</span>
-            </button>
+            {!isCompact && (
+                <button
+                    type="button"
+                    onClick={onToggleCollapse}
+                    aria-label="Expand sources panel"
+                    title="Expand sources panel"
+                    aria-hidden={!isCollapsed}
+                    tabIndex={isCollapsed ? 0 : -1}
+                    className={`group absolute inset-0 flex h-full w-full flex-col items-center justify-center gap-2 rounded-2xl bg-[#1F1F1F] px-1 hover:bg-[#262626] transition-[opacity,transform,visibility,background-color] duration-200 ease-out motion-reduce:transition-none cursor-pointer select-none ${
+                        isCollapsed
+                            ? "opacity-100 scale-100 visible pointer-events-auto delay-75"
+                            : "opacity-0 scale-95 invisible pointer-events-none"
+                    }`}
+                >
+                    <span className="relative flex h-10 w-10 items-center justify-center rounded-full bg-zinc-800 border border-zinc-700/60 text-amber-50 transition-all duration-150 group-hover:scale-105 group-hover:bg-zinc-700/80 group-active:scale-95 motion-reduce:transition-none">
+                        <Files className="h-5 w-5" aria-hidden="true" />
+                        {isUploading && (
+                            <span className="absolute -top-0.5 -right-0.5 h-2.5 w-2.5 rounded-full bg-blue-400 animate-pulse ring-2 ring-[#1F1F1F]" />
+                        )}
+                    </span>
+                    <span className="text-[11px] font-medium text-gray-300 group-hover:text-white transition-colors">Sources</span>
+                </button>
+            )}
 
             <div
-                aria-hidden={isCollapsed}
-                inert={isCollapsed}
-                className={`flex flex-col w-full ${isCompact ? "min-w-0" : "min-w-50"} h-full min-h-0 transition-[opacity,visibility] duration-200 ease-out motion-reduce:transition-none ${
-                    isCollapsed
-                        ? "opacity-0 invisible pointer-events-none select-none"
-                        : "opacity-100 visible pointer-events-auto delay-75"
-                }`}
+                aria-hidden={isCompact ? undefined : isCollapsed}
+                inert={isCompact ? undefined : isCollapsed}
+                className={
+                    isCompact
+                        ? "flex flex-col w-full min-w-0 h-full min-h-0"
+                        : `flex flex-col w-full min-w-50 h-full min-h-0 transition-[opacity,visibility] duration-200 ease-out motion-reduce:transition-none ${
+                              isCollapsed
+                                  ? "opacity-0 invisible pointer-events-none select-none"
+                                  : "opacity-100 visible pointer-events-auto delay-75"
+                          }`
+                }
             >
                 {/* Top row: section title + left-panel collapse button */}
                 {!isCompact && (

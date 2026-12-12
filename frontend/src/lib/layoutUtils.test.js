@@ -7,6 +7,7 @@ import {
     MIN_CENTER_PCT,
     clampSidePct,
     computeViewerPageWidth,
+    getCompactPanelClass,
     getNextTabId,
     parseSavedPanelSizes,
 } from "./layoutUtils.js";
@@ -54,4 +55,18 @@ test("clampSidePct and parseSavedPanelSizes enforce center space and handle inva
         leftPct: DEFAULT_LEFT_PCT,
         rightPct: DEFAULT_RIGHT_PCT,
     });
+});
+
+test("getCompactPanelClass isolates inactive panels with opacity-0 and z-index", () => {
+    const active = getCompactPanelClass(true);
+    const inactive = getCompactPanelClass(false);
+
+    assert.match(active, /\brelative\b/);
+    assert.match(active, /\bz-10\b/);
+    assert.doesNotMatch(active, /\bopacity-0\b|\binvisible\b/);
+
+    assert.match(inactive, /\bopacity-0\b/);
+    assert.match(inactive, /\binvisible\b/);
+    assert.match(inactive, /\bpointer-events-none\b/);
+    assert.match(inactive, /\bz-0\b/);
 });

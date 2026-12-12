@@ -242,36 +242,42 @@ export default function ChatbotPane({ activeDoc, docVersion = 0, onJumpToPage, i
 
     return (
         <div className="relative flex h-full min-h-0 w-full flex-col overflow-hidden rounded-2xl bg-[#1F1F1F]" id="chatbot-container">
-            <button
-                type="button"
-                onClick={onToggleCollapse}
-                aria-label="Expand chat panel"
-                title="Expand chat panel"
-                aria-hidden={!isCollapsed}
-                tabIndex={isCollapsed ? 0 : -1}
-                className={`group absolute inset-0 flex h-full w-full flex-col items-center justify-center gap-2 rounded-2xl bg-[#1F1F1F] px-1 hover:bg-[#262626] transition-[opacity,transform,visibility,background-color] duration-200 ease-out motion-reduce:transition-none cursor-pointer select-none ${
-                    isCollapsed
-                        ? "opacity-100 scale-100 visible pointer-events-auto delay-75"
-                        : "opacity-0 scale-95 invisible pointer-events-none"
-                }`}
-            >
-                <span className="relative flex h-10 w-10 items-center justify-center rounded-full bg-zinc-800 border border-zinc-700/60 text-amber-50 transition-all duration-150 group-hover:scale-105 group-hover:bg-zinc-700/80 group-active:scale-95 motion-reduce:transition-none">
-                    <Bot className="h-5 w-5" aria-hidden="true" />
-                    {isLoading && (
-                        <span className="absolute -top-0.5 -right-0.5 h-2.5 w-2.5 rounded-full bg-blue-400 animate-pulse ring-2 ring-[#1F1F1F]" />
-                    )}
-                </span>
-                <span className="text-[11px] font-medium text-gray-300 group-hover:text-white transition-colors">Chat</span>
-            </button>
+            {!isCompact && (
+                <button
+                    type="button"
+                    onClick={onToggleCollapse}
+                    aria-label="Expand chat panel"
+                    title="Expand chat panel"
+                    aria-hidden={!isCollapsed}
+                    tabIndex={isCollapsed ? 0 : -1}
+                    className={`group absolute inset-0 flex h-full w-full flex-col items-center justify-center gap-2 rounded-2xl bg-[#1F1F1F] px-1 hover:bg-[#262626] transition-[opacity,transform,visibility,background-color] duration-200 ease-out motion-reduce:transition-none cursor-pointer select-none ${
+                        isCollapsed
+                            ? "opacity-100 scale-100 visible pointer-events-auto delay-75"
+                            : "opacity-0 scale-95 invisible pointer-events-none"
+                    }`}
+                >
+                    <span className="relative flex h-10 w-10 items-center justify-center rounded-full bg-zinc-800 border border-zinc-700/60 text-amber-50 transition-all duration-150 group-hover:scale-105 group-hover:bg-zinc-700/80 group-active:scale-95 motion-reduce:transition-none">
+                        <Bot className="h-5 w-5" aria-hidden="true" />
+                        {isLoading && (
+                            <span className="absolute -top-0.5 -right-0.5 h-2.5 w-2.5 rounded-full bg-blue-400 animate-pulse ring-2 ring-[#1F1F1F]" />
+                        )}
+                    </span>
+                    <span className="text-[11px] font-medium text-gray-300 group-hover:text-white transition-colors">Chat</span>
+                </button>
+            )}
 
             <div
-                aria-hidden={isCollapsed}
-                inert={isCollapsed}
-                className={`flex h-full min-h-0 w-full ${isCompact ? "min-w-0" : "min-w-[260px]"} flex-col transition-[opacity,visibility] duration-200 ease-out motion-reduce:transition-none ${
-                    isCollapsed
-                        ? "opacity-0 invisible pointer-events-none select-none"
-                        : "opacity-100 visible pointer-events-auto delay-75"
-                }`}
+                aria-hidden={isCompact ? undefined : isCollapsed}
+                inert={isCompact ? undefined : isCollapsed}
+                className={
+                    isCompact
+                        ? "flex h-full min-h-0 w-full min-w-0 flex-col"
+                        : `flex h-full min-h-0 w-full min-w-[260px] flex-col transition-[opacity,visibility] duration-200 ease-out motion-reduce:transition-none ${
+                              isCollapsed
+                                  ? "opacity-0 invisible pointer-events-none select-none"
+                                  : "opacity-100 visible pointer-events-auto delay-75"
+                          }`
+                }
             >
                 {!isCompact && (
                     <div className="flex h-15 shrink-0 items-center justify-between gap-2 border-b border-zinc-800 px-5">
