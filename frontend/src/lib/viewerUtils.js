@@ -1,4 +1,29 @@
 /**
+ * Returns the known total page count across PDF and Markdown views (0 if unknown).
+ */
+export function getTotalPages(numPages, markdownPageCount) {
+    if (numPages > 0) return numPages
+    if (markdownPageCount > 0) return markdownPageCount
+    return 0
+}
+
+/**
+ * Returns the next page number, or null if totalPages is unknown or already at the end.
+ */
+export function getNextPageNumber(pageNumber, totalPages) {
+    if (totalPages <= 0 || pageNumber >= totalPages) return null
+    return pageNumber + 1
+}
+
+/**
+ * Use smooth scrolling only for nearby page jumps; jump instantly across many pages
+ * so long smooth animations do not outlast the programmatic-scroll lock.
+ */
+export function getScrollBehaviorForJump(fromPage, toPage) {
+    return Math.abs(toPage - fromPage) <= 5 ? "smooth" : "auto"
+}
+
+/**
  * Returns the highest page_number present in a parsed Markdown pages array.
  */
 export function getMaxPageNumber(pages) {

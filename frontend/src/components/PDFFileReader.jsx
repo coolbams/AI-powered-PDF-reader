@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 import { FileText } from "lucide-react"
 import { authFetch, readErrorDetail } from "../lib/supabase"
-import { resolveCitationJump, shouldIgnoreViewerKey } from "../lib/viewerUtils"
+import { computeViewerPageWidth } from "../lib/layoutUtils"
+import { getNextPageNumber, getScrollBehaviorForJump, getTotalPages, resolveCitationJump, shouldIgnoreViewerKey } from "../lib/viewerUtils"
 import ViewerToolbar from "./viewer/ViewerToolbar"
 import PdfViewer from "./viewer/PdfViewer"
 import MarkdownViewer from "./viewer/MarkdownViewer"
 
 // This component coordinates the middle panel (toolbar + PDF/Markdown views).
-export default function PDFFilereader({ activeDoc, targetPage, docVersion = 0 }) {
+export default function PDFFilereader({ activeDoc, targetPage, docVersion = 0, isVisible = true, isCompact = false, onOpenSources }) {
     const [viewMode, setViewMode] = useState("pdf")
     const [scrollMode, setScrollMode] = useState("vertical")
     const [numPages, setNumPages] = useState(0)
@@ -23,6 +24,7 @@ export default function PDFFilereader({ activeDoc, targetPage, docVersion = 0 })
     const programmaticTimeoutRef = useRef(null)
     const pageNumberRef = useRef(pageNumber)
     const lastHandledTargetRef = useRef(null)
+    const pendingViewRestoreRef = useRef(false)
 
     useEffect(() => {
         pageNumberRef.current = pageNumber
@@ -47,6 +49,7 @@ export default function PDFFilereader({ activeDoc, targetPage, docVersion = 0 })
     }, [])
 
     const scrollToPage = useCallback((pageNum) => {
+        const behavior = getScrollBehaviorForJump(pageNumberRef.current, pageNum)
         markProgrammaticScroll()
         setPageNumber(pageNum)
 
@@ -54,7 +57,7 @@ export default function PDFFilereader({ activeDoc, targetPage, docVersion = 0 })
             const id = viewMode === "pdf" ? `pdf-page-${pageNum}` : `md-page-${pageNum}`
             const el = document.getElementById(id)
             if (el) {
-                el.scrollIntoView({ behavior: "smooth", block: "start" })
+                el.scrollIntoView({ behavior, block: "start" })
             }
         } else if (viewerRef.current) {
             viewerRef.current.scrollTop = 0
@@ -70,6 +73,7 @@ export default function PDFFilereader({ activeDoc, targetPage, docVersion = 0 })
         }
         isProgrammaticScroll.current = false
         lastHandledTargetRef.current = null
+        pendingViewRestoreRef.current = false
         setPageNumber(1)
         setScale(1.0)
         setNumPages(0)
@@ -133,22 +137,33 @@ export default function PDFFilereader({ activeDoc, targetPage, docVersion = 0 })
 
     // Auto-scroll on viewMode or scrollMode toggle while preserving current page
     useEffect(() => {
-        if (scrollMode === "vertical") {
-            markProgrammaticScroll()
-            const timer = setTimeout(() => {
-                const currentPage = pageNumberRef.current
-                const id = viewMode === "pdf" ? `pdf-page-${currentPage}` : `md-page-${currentPage}`
-                const el = document.getElementById(id)
-                if (el) {
-                    el.scrollIntoView({ behavior: "auto", block: "start" })
-                }
-            }, 50)
-            return () => clearTimeout(timer)
-        } else if (viewerRef.current) {
-            viewerRef.current.scrollTop = 0
-            viewerRef.current.scrollLeft = 0
+        if (!pendingViewRestoreRef.current) return
+
+        if (scrollMode !== "vertical") {
+            pendingViewRestoreRef.current = false
+            if (viewerRef.current) {
+                viewerRef.current.scrollTop = 0
+                viewerRef.current.scrollLeft = 0
+            }
+            return
         }
-    }, [viewMode, scrollMode, markProgrammaticScroll])
+
+        if (viewMode === "markdown" && (markdownState.loading || markdownState.pageCount <= 0)) {
+            return
+        }
+
+        pendingViewRestoreRef.current = false
+        markProgrammaticScroll()
+        const rafId = requestAnimationFrame(() => {
+            const currentPage = pageNumberRef.current
+            const id = viewMode === "pdf" ? `pdf-page-${currentPage}` : `md-page-${currentPage}`
+            const el = document.getElementById(id)
+            if (el) {
+                el.scrollIntoView({ behavior: "auto", block: "start" })
+            }
+        })
+        return () => cancelAnimationFrame(rafId)
+    }, [viewMode, scrollMode, markdownState.loading, markdownState.pageCount, markProgrammaticScroll])
 
     // Deterministic rAF-throttled Scroll-Spy: detect which page crosses ~30% down the viewport
     useEffect(() => {
@@ -223,7 +238,17 @@ export default function PDFFilereader({ activeDoc, targetPage, docVersion = 0 })
         }
 
         const observer = new ResizeObserver(([entry]) => {
-            const nextWidth = Math.max(0, Math.floor(entry.contentRect.width - 32))
+            const styles = window.getComputedStyle(viewer)
+            const horizontalPadding =
+                (parseFloat(styles.paddingLeft) || 0) + (parseFloat(styles.paddingRight) || 0)
+            const nextWidth = computeViewerPageWidth(entry.contentRect.width, horizontalPadding)
+            if (nextWidth === null) {
+                if (timerId) {
+                    clearTimeout(timerId)
+                    timerId = null
+                }
+                return
+            }
             if (!hasMeasured && nextWidth > 0) {
                 hasMeasured = true
                 applyWidth(nextWidth)
@@ -247,21 +272,24 @@ export default function PDFFilereader({ activeDoc, targetPage, docVersion = 0 })
         }
     }, [])
 
+    const totalPages = getTotalPages(numPages, markdownState.pageCount)
+
     const prevPage = useCallback(() => {
         const target = Math.max(1, pageNumber - 1)
         scrollToPage(target)
     }, [pageNumber, scrollToPage])
 
     const nextPage = useCallback(() => {
-        const max = numPages || (markdownState.pageCount > 0 ? markdownState.pageCount : pageNumber + 1)
-        const target = Math.min(max, pageNumber + 1)
-        scrollToPage(target)
-    }, [numPages, markdownState.pageCount, pageNumber, scrollToPage])
+        const target = getNextPageNumber(pageNumber, totalPages)
+        if (target !== null) {
+            scrollToPage(target)
+        }
+    }, [totalPages, pageNumber, scrollToPage])
 
     // Keyboard arrow keys navigation
     useEffect(() => {
         const handleKeyDown = (e) => {
-            if (!activeDoc || shouldIgnoreViewerKey(e)) return
+            if (!isVisible || !activeDoc || shouldIgnoreViewerKey(e)) return
 
             if (e.key === "ArrowLeft") {
                 e.preventDefault()
@@ -273,7 +301,17 @@ export default function PDFFilereader({ activeDoc, targetPage, docVersion = 0 })
         }
         window.addEventListener("keydown", handleKeyDown)
         return () => window.removeEventListener("keydown", handleKeyDown)
-    }, [activeDoc, prevPage, nextPage])
+    }, [isVisible, activeDoc, prevPage, nextPage])
+
+    const handleViewModeChange = useCallback((nextMode) => {
+        pendingViewRestoreRef.current = true
+        setViewMode(nextMode)
+    }, [])
+
+    const handleScrollModeChange = useCallback((nextMode) => {
+        pendingViewRestoreRef.current = true
+        setScrollMode(nextMode)
+    }, [])
 
     const renderedWidth = pageWidth > 0 ? Math.floor(pageWidth * scale) : 0
     const zoomIn = () => setScale((s) => Math.min(2.0, +(s + 0.15).toFixed(2)))
@@ -284,11 +322,11 @@ export default function PDFFilereader({ activeDoc, targetPage, docVersion = 0 })
             <ViewerToolbar
                 activeDoc={activeDoc}
                 viewMode={viewMode}
-                onViewModeChange={setViewMode}
+                onViewModeChange={handleViewModeChange}
                 scrollMode={scrollMode}
-                onScrollModeChange={setScrollMode}
+                onScrollModeChange={handleScrollModeChange}
                 pageNumber={pageNumber}
-                numPages={numPages}
+                numPages={totalPages}
                 onPrevPage={prevPage}
                 onNextPage={nextPage}
                 scale={scale}
@@ -296,11 +334,24 @@ export default function PDFFilereader({ activeDoc, targetPage, docVersion = 0 })
                 onZoomOut={zoomOut}
             />
 
-            <div ref={viewerRef} className="flex-1 w-full overflow-auto p-4 min-h-0" id="pdf-viewer-scroll-container">
+            <div ref={viewerRef} className="flex-1 w-full overflow-auto p-2.5 sm:p-4 min-h-0" id="pdf-viewer-scroll-container">
                 {!activeDoc ? (
-                    <div className="flex flex-col items-center justify-center text-gray-500 gap-2 h-full w-full">
+                    <div className="flex flex-col items-center justify-center text-gray-500 gap-2 h-full w-full px-4 text-center">
                         <FileText className="h-10 w-10 text-gray-600 stroke-[1.5]" />
-                        <p className="text-sm">Select a document from the sidebar to view it</p>
+                        <p className="text-sm">
+                            {isCompact
+                                ? "Select a document from Sources to view it"
+                                : "Select a document from the sidebar to view it"}
+                        </p>
+                        {isCompact && onOpenSources && (
+                            <button
+                                type="button"
+                                onClick={onOpenSources}
+                                className="mt-2 h-8 px-3.5 rounded-full bg-[#2A2A2A] text-xs font-medium text-amber-50 hover:bg-[#353535] transition-colors cursor-pointer"
+                            >
+                                Open Sources
+                            </button>
+                        )}
                     </div>
                 ) : (
                     <>

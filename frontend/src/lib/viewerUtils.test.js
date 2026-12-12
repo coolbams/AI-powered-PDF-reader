@@ -1,6 +1,13 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { getMaxPageNumber, resolveCitationJump, shouldIgnoreViewerKey } from "./viewerUtils.js"
+import {
+    getMaxPageNumber,
+    getNextPageNumber,
+    getScrollBehaviorForJump,
+    getTotalPages,
+    resolveCitationJump,
+    shouldIgnoreViewerKey,
+} from "./viewerUtils.js"
 
 test("resolveCitationJump waits until active view pages are loaded", () => {
     const target = { page: 4, timestamp: 1 }
@@ -119,4 +126,22 @@ test("getMaxPageNumber handles gapped pages and enables markdown citation jumps"
         }),
         5
     )
+})
+
+test("getTotalPages and getNextPageNumber stop navigation when page count is unknown or at the end", () => {
+    assert.equal(getTotalPages(0, 0), 0)
+    assert.equal(getTotalPages(12, 10), 12)
+    assert.equal(getTotalPages(0, 8), 8)
+
+    assert.equal(getNextPageNumber(1, 0), null)
+    assert.equal(getNextPageNumber(5, 5), null)
+    assert.equal(getNextPageNumber(3, 5), 4)
+})
+
+test("getScrollBehaviorForJump uses smooth within 5 pages and auto for distant jumps", () => {
+    assert.equal(getScrollBehaviorForJump(10, 10), "smooth")
+    assert.equal(getScrollBehaviorForJump(10, 15), "smooth")
+    assert.equal(getScrollBehaviorForJump(10, 5), "smooth")
+    assert.equal(getScrollBehaviorForJump(1, 7), "auto")
+    assert.equal(getScrollBehaviorForJump(60, 1), "auto")
 })

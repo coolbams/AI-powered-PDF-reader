@@ -1,5 +1,11 @@
 import { createClient } from "@supabase/supabase-js"
-import { API_BASE_URL } from "../config.js"
+
+export function normalizeBaseUrl(url) {
+    const raw = typeof url === "string" && url.trim() ? url.trim() : "http://localhost:8000"
+    return raw.replace(/\/+$/, "")
+}
+
+export const API_BASE_URL = normalizeBaseUrl(import.meta.env?.VITE_API_URL)
 
 const supabaseUrl = import.meta.env?.VITE_SUPABASE_URL
 const supabaseAnonKey = import.meta.env?.VITE_SUPABASE_ANON_KEY
@@ -23,6 +29,7 @@ export function createAuthFetch({
     supabaseClient = supabase,
     fetchImpl = fetch,
 } = {}) {
+    const baseUrl = normalizeBaseUrl(apiBaseUrl)
     let activeRefreshPromise = null
 
     const refreshAccessToken = () => {
@@ -59,7 +66,7 @@ export function createAuthFetch({
             }
         }
 
-        const res = await fetchImpl(`${apiBaseUrl}${path}`, { ...options, headers })
+        const res = await fetchImpl(`${baseUrl}${path}`, { ...options, headers })
         if (res.status !== 401 || !supabaseClient) {
             return res
         }
@@ -72,7 +79,7 @@ export function createAuthFetch({
 
         const retryHeaders = new Headers(options.headers || {})
         retryHeaders.set("Authorization", `Bearer ${refreshedToken}`)
-        const retryRes = await fetchImpl(`${apiBaseUrl}${path}`, { ...options, headers: retryHeaders })
+        const retryRes = await fetchImpl(`${baseUrl}${path}`, { ...options, headers: retryHeaders })
         if (retryRes.status === 401) {
             await signOutLocally()
         }

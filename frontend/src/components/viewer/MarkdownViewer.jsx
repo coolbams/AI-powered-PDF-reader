@@ -1,12 +1,11 @@
 import { memo, useEffect, useMemo, useRef, useState } from "react"
-import { marked } from "marked"
-import DOMPurify from "dompurify"
+import { renderSafeMarkdown } from "../../lib/markdown"
 import { authFetch, readErrorDetail } from "../../lib/supabase"
 import { getMaxPageNumber } from "../../lib/viewerUtils"
 
 const MarkdownPageCard = memo(function MarkdownPageCard({ page }) {
     const html = useMemo(
-        () => DOMPurify.sanitize(marked.parse(page.text || "")),
+        () => renderSafeMarkdown(page.text || ""),
         [page.text]
     )
 
@@ -15,7 +14,7 @@ const MarkdownPageCard = memo(function MarkdownPageCard({ page }) {
             id={`md-page-${page.page_number}`}
             data-md-page="true"
             data-page-num={page.page_number}
-            className="p-8 bg-[#181818] rounded-2xl border border-zinc-800 shadow-xl"
+            className="p-4 sm:p-6 md:p-8 bg-[#181818] rounded-2xl border border-zinc-800 shadow-xl"
         >
             <div className="border-b border-zinc-800/80 pb-2 mb-4 select-none">
                 <span className="text-xs font-mono text-zinc-500 tracking-wider">
@@ -106,7 +105,7 @@ export default function MarkdownViewer({
     const pagesToRender = isVertical ? markdownPages : curPage ? [curPage] : []
 
     return (
-        <div className="w-full px-2 py-2 flex flex-col items-center">
+        <div className="w-full px-0.5 sm:px-2 py-2 flex flex-col items-center">
             {markdownLoading ? (
                 <p className="text-sm text-gray-400 my-8">Loading markdown preview...</p>
             ) : markdownError ? (
@@ -117,7 +116,7 @@ export default function MarkdownViewer({
                 <div className="text-gray-400 text-sm my-8">No markdown extract found for this document.</div>
             ) : pagesToRender.length === 0 ? (
                 <div className="w-full max-w-4xl flex flex-col gap-6">
-                    <div className="p-8 bg-[#181818] rounded-2xl border border-zinc-800 text-sm text-gray-400 text-center">
+                    <div className="p-5 sm:p-8 bg-[#181818] rounded-2xl border border-zinc-800 text-sm text-gray-400 text-center">
                         No markdown extract available for page {pageNumber}.
                     </div>
                 </div>

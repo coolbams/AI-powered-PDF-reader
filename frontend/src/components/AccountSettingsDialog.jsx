@@ -164,7 +164,7 @@ function AccountSettingsBody({ user, onAccountDeleted }) {
                     <label htmlFor="settings-display-name" className="block text-xs font-medium text-gray-300">
                         Display name
                     </label>
-                    <div className="flex gap-2">
+                    <div className="flex flex-col sm:flex-row gap-2">
                         <input
                             id="settings-display-name"
                             type="text"
@@ -313,7 +313,7 @@ function AccountSettingsBody({ user, onAccountDeleted }) {
 
             {/* Danger Zone */}
             <div className="space-y-3 rounded-xl border border-red-900/60 bg-red-950/20 p-4">
-                <div className="flex items-center justify-between gap-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                     <div>
                         <h3 className="text-sm font-medium text-red-200">Danger zone</h3>
                         <p className="mt-0.5 text-xs text-red-300/80">
@@ -374,7 +374,7 @@ function AccountSettingsBody({ user, onAccountDeleted }) {
                                 </div>
                             )}
 
-                            <div className="flex items-center justify-end gap-2 pt-1">
+                            <div className="flex flex-col-reverse sm:flex-row sm:items-center justify-end gap-2 pt-1">
                                 <AlertDialog.Close
                                     disabled={deletingAccount}
                                     className="h-9 px-3.5 rounded-lg border border-zinc-700 bg-[#242424] text-xs font-medium text-gray-200 hover:bg-[#2F2F2F] disabled:opacity-50 transition-colors cursor-pointer"
@@ -402,7 +402,7 @@ export default function AccountSettingsDialog({ open, onOpenChange, user, onAcco
         <Dialog.Root open={open} onOpenChange={onOpenChange}>
             <Dialog.Portal>
                 <Dialog.Backdrop className="fixed inset-0 z-40 bg-black/70 backdrop-blur-xs transition-opacity duration-150 data-starting-style:opacity-0 data-ending-style:opacity-0" />
-                <Dialog.Popup className="fixed left-1/2 top-1/2 z-50 w-[calc(100%-2rem)] max-w-lg max-h-[90vh] overflow-y-auto -translate-x-1/2 -translate-y-1/2 rounded-2xl border border-zinc-800 bg-[#1F1F1F] p-6 text-gray-200 shadow-2xl outline-none transition-all duration-150 data-starting-style:opacity-0 data-starting-style:scale-95 data-ending-style:opacity-0 data-ending-style:scale-95">
+                <Dialog.Popup className="fixed left-1/2 top-1/2 z-50 w-[calc(100%-2rem)] max-w-lg max-h-[90vh] overflow-y-auto -translate-x-1/2 -translate-y-1/2 rounded-2xl border border-zinc-800 bg-[#1F1F1F] p-4 sm:p-6 text-gray-200 shadow-2xl outline-none transition-all duration-150 data-starting-style:opacity-0 data-starting-style:scale-95 data-ending-style:opacity-0 data-ending-style:scale-95">
                     <div className="flex items-start justify-between gap-4 mb-5">
                         <div>
                             <Dialog.Title className="text-lg font-medium text-amber-50">

@@ -1,7 +1,7 @@
 import test from "node:test"
 import assert from "node:assert/strict"
 
-import { createAuthFetch, readErrorDetail } from "./supabase.js"
+import { createAuthFetch, normalizeBaseUrl, readErrorDetail } from "./supabase.js"
 
 function makeMockSupabase({ token = "token-1", refreshResult = null, refreshError = null } = {}) {
     let currentToken = token
@@ -216,4 +216,22 @@ test("createAuthFetch handles null supabaseClient and preserves custom caller he
         { custom: "abc", auth: "Bearer expired-jwt" },
         { custom: "abc", auth: "Bearer fresh-jwt" },
     ])
+})
+
+test("normalizeBaseUrl and createAuthFetch strip trailing slashes from apiBaseUrl", async () => {
+    assert.equal(normalizeBaseUrl("https://api.example.com///"), "https://api.example.com")
+    assert.equal(normalizeBaseUrl(""), "http://localhost:8000")
+
+    const urls = []
+    const authFetch = createAuthFetch({
+        apiBaseUrl: "http://api.test///",
+        supabaseClient: makeMockSupabase({ token: "jwt-1" }),
+        fetchImpl: async (url) => {
+            urls.push(url)
+            return new Response("ok", { status: 200 })
+        },
+    })
+
+    await authFetch("/list_files")
+    assert.deepEqual(urls, ["http://api.test/list_files"])
 })

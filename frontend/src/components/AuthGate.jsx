@@ -45,6 +45,16 @@ export default function AuthGate({ children }) {
         }
     }, [])
 
+    useEffect(() => {
+        const handlePageShow = (event) => {
+            if (event.persisted) {
+                setOauthLoading(false)
+            }
+        }
+        window.addEventListener("pageshow", handlePageShow)
+        return () => window.removeEventListener("pageshow", handlePageShow)
+    }, [])
+
     const switchMode = (nextMode) => {
         if (nextMode === mode) return
         setMode(nextMode)
@@ -171,8 +181,8 @@ export default function AuthGate({ children }) {
 
     if (!isSupabaseConfigured) {
         return (
-            <div className="min-h-screen bg-[#0E0E0E] text-gray-200 flex items-center justify-center p-6">
-                <div className="w-full max-w-md rounded-2xl border border-zinc-800 bg-[#1F1F1F] p-8 space-y-4">
+            <div className="min-h-dvh bg-[#0E0E0E] text-gray-200 flex items-center justify-center p-4 sm:p-6">
+                <div className="w-full max-w-md rounded-2xl border border-zinc-800 bg-[#1F1F1F] p-6 sm:p-8 space-y-4">
                     <div className="flex items-center gap-3">
                         <div className="w-10 h-10 rounded-full bg-[#161616] border border-zinc-800 flex items-center justify-center text-amber-100">
                             <BookOpen className="h-5 w-5" aria-hidden="true" />
@@ -192,7 +202,7 @@ export default function AuthGate({ children }) {
 
     if (loading) {
         return (
-            <div className="min-h-screen bg-[#0E0E0E] text-gray-400 flex items-center justify-center text-sm">
+            <div className="min-h-dvh bg-[#0E0E0E] text-gray-400 flex items-center justify-center text-sm">
                 Checking session...
             </div>
         )
@@ -202,8 +212,8 @@ export default function AuthGate({ children }) {
         const isBusy = submitting || oauthLoading
 
         return (
-            <div className="min-h-screen bg-[#0E0E0E] text-gray-200 flex items-center justify-center p-6">
-                <div className="w-full max-w-sm rounded-2xl border border-zinc-800 bg-[#1F1F1F] p-8 shadow-2xl space-y-5">
+            <div className="min-h-dvh bg-[#0E0E0E] text-gray-200 flex items-center justify-center p-4 sm:p-6">
+                <div className="w-full max-w-sm rounded-2xl border border-zinc-800 bg-[#1F1F1F] p-6 sm:p-8 shadow-2xl space-y-5">
                     <div className="flex flex-col items-center text-center gap-3">
                         <div className="w-12 h-12 rounded-full bg-[#161616] border border-zinc-800 flex items-center justify-center text-amber-100">
                             <BookOpen className="h-6 w-6" aria-hidden="true" />

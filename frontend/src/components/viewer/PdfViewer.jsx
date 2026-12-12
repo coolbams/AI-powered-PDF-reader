@@ -74,6 +74,7 @@ export default function PdfViewer({
 }) {
     const [loadError, setLoadError] = useState("")
     const [loadProgress, setLoadProgress] = useState(null)
+    const [pdfLoaded, setPdfLoaded] = useState(false)
     const [defaultAspectRatio, setDefaultAspectRatio] = useState(DEFAULT_ASPECT_RATIO)
     const [visiblePdfPages, setVisiblePdfPages] = useState(() => new Set([1, 2, 3]))
     const activeDocRef = useRef(activeDoc)
@@ -82,13 +83,14 @@ export default function PdfViewer({
         activeDocRef.current = activeDoc
         setLoadError("")
         setLoadProgress(null)
+        setPdfLoaded(false)
         setDefaultAspectRatio(DEFAULT_ASPECT_RATIO)
         setVisiblePdfPages(new Set([1, 2, 3]))
     }, [activeDoc, docVersion])
 
     // Shared visibility observer for lazy/windowed PDF page rendering in vertical mode
     useEffect(() => {
-        if (!activeDoc || !isVisible || scrollMode !== "vertical" || numPages <= 0) return
+        if (!activeDoc || !isVisible || !pdfLoaded || scrollMode !== "vertical" || numPages <= 0) return
 
         const container = viewerRef.current
         if (!container) return
@@ -126,7 +128,7 @@ export default function PdfViewer({
         elements.forEach((el) => observer.observe(el))
 
         return () => observer.disconnect()
-    }, [activeDoc, isVisible, scrollMode, numPages, viewerRef])
+    }, [activeDoc, isVisible, pdfLoaded, scrollMode, numPages, viewerRef])
 
     let loadingLabel = "Loading PDF..."
     if (loadProgress?.total > 0) {
@@ -152,6 +154,7 @@ export default function PdfViewer({
                     onNumPagesChange(pdf.numPages)
                     setLoadError("")
                     setLoadProgress(null)
+                    setPdfLoaded(true)
                     const currentDoc = activeDoc
                     pdf.getPage(1)
                         .then((firstPage) => {
@@ -166,6 +169,7 @@ export default function PdfViewer({
                 onLoadError={(error) => {
                     setLoadError(error.message)
                     setLoadProgress(null)
+                    setPdfLoaded(false)
                 }}
                 onItemClick={({ pageNumber: destPage }) => {
                     if (destPage) onJumpToPage(destPage)

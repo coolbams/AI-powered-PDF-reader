@@ -1,65 +1,23 @@
 import { useState, useRef, useEffect, useCallback, lazy, Suspense } from "react";
 import ChatbotPane from "./ChatbotPane";
+import PaneTabBar from "./PaneTabBar";
 import UploadSidebar from "./UploadSidebar";
+import {
+    COLLAPSED_WIDTH_PX,
+    COMPACT_MEDIA_QUERY,
+    HANDLE_WIDTH_PX,
+    MIN_CENTER_PX,
+    SIDE_CONFIG,
+    clamp,
+    clampSidePct,
+    parseSavedPanelSizes,
+} from "../lib/layoutUtils";
+import { useMediaQuery } from "../lib/useMediaQuery";
 
 const PDFFilereader = lazy(() => import("./PDFFileReader"));
 
 const STORAGE_KEY = "bud-panel-sizes";
 const COLLAPSED_STORAGE_KEY = "bud-panel-collapsed";
-const DEFAULT_LEFT_PCT = 22;
-const DEFAULT_RIGHT_PCT = 26;
-const MIN_LEFT_PX = 200;
-const MAX_LEFT_PX = 440;
-const MIN_RIGHT_PX = 260;
-const MAX_RIGHT_PX = 560;
-const MIN_CENTER_PX = 360;
-const MIN_LEFT_PCT = 12;
-const MAX_LEFT_PCT = 35;
-const MIN_RIGHT_PCT = 15;
-const MAX_RIGHT_PCT = 45;
-const MIN_CENTER_PCT = 28;
-const HANDLE_WIDTH_PX = 20;
-const COLLAPSED_WIDTH_PX = 56;
-
-const SIDE_CONFIG = {
-    left: {
-        key: "leftPct",
-        otherKey: "rightPct",
-        otherSide: "right",
-        defaultPct: DEFAULT_LEFT_PCT,
-        minPct: MIN_LEFT_PCT,
-        maxPct: MAX_LEFT_PCT,
-        minPx: MIN_LEFT_PX,
-        maxPx: MAX_LEFT_PX,
-        deltaSign: 1,
-        ariaLabel: "Resize sidebar panel",
-    },
-    right: {
-        key: "rightPct",
-        otherKey: "leftPct",
-        otherSide: "left",
-        defaultPct: DEFAULT_RIGHT_PCT,
-        minPct: MIN_RIGHT_PCT,
-        maxPct: MAX_RIGHT_PCT,
-        minPx: MIN_RIGHT_PX,
-        maxPx: MAX_RIGHT_PX,
-        deltaSign: -1,
-        ariaLabel: "Resize chat panel",
-    },
-};
-
-function clamp(value, min, max) {
-    return Math.min(Math.max(value, min), max);
-}
-
-function clampSidePct(side, targetPct, otherPct, ignoreOther = false) {
-    const cfg = SIDE_CONFIG[side];
-    const maxAllowed = ignoreOther
-        ? cfg.maxPct
-        : Math.min(cfg.maxPct, 100 - otherPct - MIN_CENTER_PCT);
-    const minAllowed = Math.min(cfg.minPct, maxAllowed);
-    return +clamp(targetPct, minAllowed, maxAllowed).toFixed(2);
-}
 
 function ResizeHandle({
     side,
@@ -109,20 +67,11 @@ function ResizeHandle({
 
 function loadInitialSizes() {
     try {
-        const raw = localStorage.getItem(STORAGE_KEY);
-        if (raw) {
-            const parsed = JSON.parse(raw);
-            if (Number.isFinite(parsed?.leftPct) && Number.isFinite(parsed?.rightPct)) {
-                const leftPct = clamp(parsed.leftPct, MIN_LEFT_PCT, MAX_LEFT_PCT);
-                const maxRight = Math.min(MAX_RIGHT_PCT, 100 - leftPct - MIN_CENTER_PCT);
-                const rightPct = clamp(parsed.rightPct, Math.min(MIN_RIGHT_PCT, maxRight), maxRight);
-                return { leftPct, rightPct };
-            }
-        }
+        return parseSavedPanelSizes(localStorage.getItem(STORAGE_KEY));
     } catch {
         // ignore invalid or inaccessible localStorage
+        return parseSavedPanelSizes(null);
     }
-    return { leftPct: DEFAULT_LEFT_PCT, rightPct: DEFAULT_RIGHT_PCT };
 }
 
 function loadInitialCollapsed() {
@@ -150,9 +99,12 @@ export default function ThreeBodiedPane({ activeDoc, onSelectDoc }) {
     const [sizes, setSizes] = useState(loadInitialSizes);
     const [collapsed, setCollapsed] = useState(loadInitialCollapsed);
     const [activeHandle, setActiveHandle] = useState(null);
+    const isCompact = useMediaQuery(COMPACT_MEDIA_QUERY);
+    const [activeTab, setActiveTab] = useState(() => (activeDoc ? "reader" : "sources"));
 
     const containerRef = useRef(null);
     const dragRef = useRef(null);
+    const effectiveActiveHandle = isCompact ? null : activeHandle;
 
     useEffect(() => {
         try {
@@ -171,7 +123,13 @@ export default function ThreeBodiedPane({ activeDoc, onSelectDoc }) {
     }, [collapsed]);
 
     useEffect(() => {
-        if (!activeHandle) return;
+        if (isCompact) {
+            dragRef.current = null;
+        }
+    }, [isCompact]);
+
+    useEffect(() => {
+        if (!effectiveActiveHandle) return;
         const prevCursor = document.body.style.cursor;
         const prevUserSelect = document.body.style.userSelect;
         document.body.style.cursor = "col-resize";
@@ -181,7 +139,7 @@ export default function ThreeBodiedPane({ activeDoc, onSelectDoc }) {
             document.body.style.cursor = prevCursor;
             document.body.style.userSelect = prevUserSelect;
         };
-    }, [activeHandle]);
+    }, [effectiveActiveHandle]);
 
     const toggleCollapse = useCallback(
         (side) => {
@@ -200,7 +158,7 @@ export default function ThreeBodiedPane({ activeDoc, onSelectDoc }) {
 
     const handlePointerDown = useCallback(
         (side) => (event) => {
-            if (collapsed[side]) return;
+            if (isCompact || collapsed[side]) return;
             if (event.pointerType === "mouse" && event.button !== 0) return;
             const containerWidth = containerRef.current?.getBoundingClientRect().width || 0;
             const availableWidth = containerWidth - HANDLE_WIDTH_PX * 2;
@@ -219,29 +177,32 @@ export default function ThreeBodiedPane({ activeDoc, onSelectDoc }) {
             event.currentTarget.setPointerCapture(event.pointerId);
             setActiveHandle(side);
         },
-        [sizes.leftPct, sizes.rightPct, collapsed]
+        [isCompact, sizes.leftPct, sizes.rightPct, collapsed]
     );
 
-    const handlePointerMove = useCallback((event) => {
-        if (!dragRef.current) return;
-        const { side, startX, startLeftPx, startRightPx, leftCollapsed, rightCollapsed, availableWidth } =
-            dragRef.current;
-        const cfg = SIDE_CONFIG[side];
-        const startSelfPx = side === "left" ? startLeftPx : startRightPx;
-        const startOtherPx = side === "left" ? startRightPx : startLeftPx;
-        const otherCollapsed = side === "left" ? rightCollapsed : leftCollapsed;
+    const handlePointerMove = useCallback(
+        (event) => {
+            if (isCompact || !dragRef.current) return;
+            const { side, startX, startLeftPx, startRightPx, leftCollapsed, rightCollapsed, availableWidth } =
+                dragRef.current;
+            const cfg = SIDE_CONFIG[side];
+            const startSelfPx = side === "left" ? startLeftPx : startRightPx;
+            const startOtherPx = side === "left" ? startRightPx : startLeftPx;
+            const otherCollapsed = side === "left" ? rightCollapsed : leftCollapsed;
 
-        const maxSelfPx = Math.min(cfg.maxPx, availableWidth - startOtherPx - MIN_CENTER_PX);
-        const minSelfPx = Math.min(cfg.minPx, maxSelfPx);
-        const nextSelfPx = clamp(startSelfPx + (event.clientX - startX) * cfg.deltaSign, minSelfPx, maxSelfPx);
+            const maxSelfPx = Math.min(cfg.maxPx, availableWidth - startOtherPx - MIN_CENTER_PX);
+            const minSelfPx = Math.min(cfg.minPx, maxSelfPx);
+            const nextSelfPx = clamp(startSelfPx + (event.clientX - startX) * cfg.deltaSign, minSelfPx, maxSelfPx);
 
-        const otherPct = otherCollapsed
-            ? (COLLAPSED_WIDTH_PX / availableWidth) * 100
-            : (startOtherPx / availableWidth) * 100;
-        const nextPct = clampSidePct(side, (nextSelfPx / availableWidth) * 100, otherPct);
+            const otherPct = otherCollapsed
+                ? (COLLAPSED_WIDTH_PX / availableWidth) * 100
+                : (startOtherPx / availableWidth) * 100;
+            const nextPct = clampSidePct(side, (nextSelfPx / availableWidth) * 100, otherPct);
 
-        setSizes((prev) => ({ ...prev, [cfg.key]: nextPct }));
-    }, []);
+            setSizes((prev) => ({ ...prev, [cfg.key]: nextPct }));
+        },
+        [isCompact]
+    );
 
     const handlePointerUp = useCallback((event) => {
         if (!dragRef.current) return;
@@ -292,6 +253,9 @@ export default function ThreeBodiedPane({ activeDoc, onSelectDoc }) {
     const handleSelectDoc = (file) => {
         onSelectDoc?.(file);
         setTargetPage(null);
+        if (file) {
+            setActiveTab("reader");
+        }
     };
 
     const handleDocUploaded = useCallback(
@@ -307,77 +271,139 @@ export default function ThreeBodiedPane({ activeDoc, onSelectDoc }) {
     // Triggered when a user clicks a citation badge in ChatbotPane
     const handleJumpToPage = (page) => {
         setTargetPage({ page, timestamp: Date.now() });
+        setActiveTab("reader");
     };
 
-    const widthTransitionClass = activeHandle
+    const widthTransitionClass = effectiveActiveHandle
         ? "transition-none"
         : "transition-[width] duration-[250ms] ease-out motion-reduce:transition-none";
 
     return (
-        <div ref={containerRef} className="w-full flex-1 min-h-0 pb-6 flex flex-row" id="panels-container">
-            {/* Left panel: upload files and select an active document */}
+        <div className={`w-full flex-1 min-h-0 flex flex-col ${isCompact ? "pb-3 sm:pb-5" : "pb-6"}`}>
+            {isCompact && <PaneTabBar activeTab={activeTab} onChange={setActiveTab} />}
+
             <div
-                className={`h-full min-h-0 min-w-0 shrink-0 ${widthTransitionClass}`}
-                style={{ width: collapsed.left ? `${COLLAPSED_WIDTH_PX}px` : `${sizes.leftPct}%` }}
+                ref={containerRef}
+                className="relative w-full flex-1 min-h-0 flex flex-row"
+                id="panels-container"
             >
-                <UploadSidebar
-                    activeDoc={activeDoc}
-                    onSelectDoc={handleSelectDoc}
-                    onDocUploaded={handleDocUploaded}
-                    isCollapsed={collapsed.left}
-                    onToggleCollapse={() => toggleCollapse("left")}
-                />
-            </div>
+                {/* Left panel: upload files and select an active document */}
+                <div
+                    id={isCompact ? "panel-sources" : undefined}
+                    role={isCompact ? "tabpanel" : undefined}
+                    aria-labelledby={isCompact ? "tab-sources" : undefined}
+                    aria-hidden={isCompact && activeTab !== "sources" ? true : undefined}
+                    inert={isCompact && activeTab !== "sources"}
+                    className={
+                        isCompact
+                            ? activeTab === "sources"
+                                ? "w-full h-full min-h-0 min-w-0"
+                                : "invisible pointer-events-none absolute inset-0 w-full h-full min-h-0 min-w-0"
+                            : collapsed.left
+                                ? `h-full min-h-0 min-w-0 shrink-0 ${widthTransitionClass}`
+                                : `h-full min-h-0 min-w-[200px] max-w-[440px] shrink ${widthTransitionClass}`
+                    }
+                    style={isCompact ? undefined : { width: collapsed.left ? `${COLLAPSED_WIDTH_PX}px` : `${sizes.leftPct}%` }}
+                >
+                    <UploadSidebar
+                        activeDoc={activeDoc}
+                        onSelectDoc={handleSelectDoc}
+                        onDocUploaded={handleDocUploaded}
+                        isCollapsed={isCompact ? false : collapsed.left}
+                        isCompact={isCompact}
+                        onToggleCollapse={() => toggleCollapse("left")}
+                    />
+                </div>
 
-            <ResizeHandle
-                side="left"
-                isCollapsed={collapsed.left}
-                isActive={activeHandle === "left"}
-                valueNow={sizes.leftPct}
-                onPointerDown={handlePointerDown("left")}
-                onPointerMove={handlePointerMove}
-                onPointerUp={handlePointerUp}
-                onReset={() => resetSizes("left")}
-                onKeyDown={handleKeyDown("left")}
-            />
+                {!isCompact && (
+                    <ResizeHandle
+                        side="left"
+                        isCollapsed={collapsed.left}
+                        isActive={effectiveActiveHandle === "left"}
+                        valueNow={sizes.leftPct}
+                        onPointerDown={handlePointerDown("left")}
+                        onPointerMove={handlePointerMove}
+                        onPointerUp={handlePointerUp}
+                        onReset={() => resetSizes("left")}
+                        onKeyDown={handleKeyDown("left")}
+                    />
+                )}
 
-            {/* Middle panel: preview the selected PDF */}
-            <div className="flex-1 h-full min-h-0 min-w-0">
-                <Suspense
-                    fallback={
-                        <div className="flex items-center justify-center h-full bg-[#18181b] border border-zinc-800 rounded-2xl text-zinc-400">
-                            <span className="text-sm">Loading document viewer...</span>
-                        </div>
+                {/* Middle panel: preview the selected PDF */}
+                <div
+                    id={isCompact ? "panel-reader" : undefined}
+                    role={isCompact ? "tabpanel" : undefined}
+                    aria-labelledby={isCompact ? "tab-reader" : undefined}
+                    aria-hidden={isCompact && activeTab !== "reader" ? true : undefined}
+                    inert={isCompact && activeTab !== "reader"}
+                    className={
+                        isCompact
+                            ? activeTab === "reader"
+                                ? "w-full h-full min-h-0 min-w-0"
+                                : "invisible pointer-events-none absolute inset-0 w-full h-full min-h-0 min-w-0"
+                            : "flex-1 h-full min-h-0 min-w-[360px]"
                     }
                 >
-                    <PDFFilereader activeDoc={activeDoc} targetPage={targetPage} docVersion={docVersion} />
-                </Suspense>
-            </div>
+                    <Suspense
+                        fallback={
+                            <div className="flex items-center justify-center h-full bg-[#18181b] border border-zinc-800 rounded-2xl text-zinc-400">
+                                <span className="text-sm">Loading document viewer...</span>
+                            </div>
+                        }
+                    >
+                        <PDFFilereader
+                            activeDoc={activeDoc}
+                            targetPage={targetPage}
+                            docVersion={docVersion}
+                            isVisible={!isCompact || activeTab === "reader"}
+                            isCompact={isCompact}
+                            onOpenSources={() => setActiveTab("sources")}
+                        />
+                    </Suspense>
+                </div>
 
-            <ResizeHandle
-                side="right"
-                isCollapsed={collapsed.right}
-                isActive={activeHandle === "right"}
-                valueNow={sizes.rightPct}
-                onPointerDown={handlePointerDown("right")}
-                onPointerMove={handlePointerMove}
-                onPointerUp={handlePointerUp}
-                onReset={() => resetSizes("right")}
-                onKeyDown={handleKeyDown("right")}
-            />
+                {!isCompact && (
+                    <ResizeHandle
+                        side="right"
+                        isCollapsed={collapsed.right}
+                        isActive={effectiveActiveHandle === "right"}
+                        valueNow={sizes.rightPct}
+                        onPointerDown={handlePointerDown("right")}
+                        onPointerMove={handlePointerMove}
+                        onPointerUp={handlePointerUp}
+                        onReset={() => resetSizes("right")}
+                        onKeyDown={handleKeyDown("right")}
+                    />
+                )}
 
-            {/* Right panel: ask questions based on the chosen document */}
-            <div
-                className={`h-full min-h-0 min-w-0 shrink-0 ${widthTransitionClass}`}
-                style={{ width: collapsed.right ? `${COLLAPSED_WIDTH_PX}px` : `${sizes.rightPct}%` }}
-            >
-                <ChatbotPane
-                    activeDoc={activeDoc}
-                    docVersion={docVersion}
-                    onJumpToPage={handleJumpToPage}
-                    isCollapsed={collapsed.right}
-                    onToggleCollapse={() => toggleCollapse("right")}
-                />
+                {/* Right panel: ask questions based on the chosen document */}
+                <div
+                    id={isCompact ? "panel-chat" : undefined}
+                    role={isCompact ? "tabpanel" : undefined}
+                    aria-labelledby={isCompact ? "tab-chat" : undefined}
+                    aria-hidden={isCompact && activeTab !== "chat" ? true : undefined}
+                    inert={isCompact && activeTab !== "chat"}
+                    className={
+                        isCompact
+                            ? activeTab === "chat"
+                                ? "w-full h-full min-h-0 min-w-0"
+                                : "invisible pointer-events-none absolute inset-0 w-full h-full min-h-0 min-w-0"
+                            : collapsed.right
+                                ? `h-full min-h-0 min-w-0 shrink-0 ${widthTransitionClass}`
+                                : `h-full min-h-0 min-w-[260px] max-w-[560px] shrink ${widthTransitionClass}`
+                    }
+                    style={isCompact ? undefined : { width: collapsed.right ? `${COLLAPSED_WIDTH_PX}px` : `${sizes.rightPct}%` }}
+                >
+                    <ChatbotPane
+                        activeDoc={activeDoc}
+                        docVersion={docVersion}
+                        onJumpToPage={handleJumpToPage}
+                        isCollapsed={isCompact ? false : collapsed.right}
+                        isCompact={isCompact}
+                        isVisible={!isCompact || activeTab === "chat"}
+                        onToggleCollapse={() => toggleCollapse("right")}
+                    />
+                </div>
             </div>
         </div>
     );

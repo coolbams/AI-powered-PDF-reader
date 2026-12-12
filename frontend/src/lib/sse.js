@@ -1,4 +1,15 @@
 /**
+ * Generates a unique client message ID, falling back when crypto.randomUUID
+ * is unavailable (for example over plain HTTP on a LAN IP).
+ */
+export function createMessageId(cryptoObj = globalThis.crypto) {
+    if (typeof cryptoObj?.randomUUID === "function") {
+        return cryptoObj.randomUUID()
+    }
+    return `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+}
+
+/**
  * Reads an SSE response body stream, invokes callbacks for sources/tokens,
  * throws on SSE error events, and throws if the stream finishes with no tokens.
  */
