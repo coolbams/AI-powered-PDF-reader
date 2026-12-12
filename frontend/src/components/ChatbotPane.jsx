@@ -1,20 +1,20 @@
 import { memo, useEffect, useMemo, useRef, useState } from "react"
 import { AlertCircle, Bot, Send, UserRound, FileText, PanelRight } from "lucide-react"
 import { Button } from "@base-ui/react/button"
-import { marked } from "marked"
-import DOMPurify from "dompurify"
+import { renderSafeMarkdown } from "../lib/markdown"
 import { authFetch, readErrorDetail } from "../lib/supabase"
-import { readSseStream } from "../lib/sse"
+import { createMessageId, readSseStream } from "../lib/sse"
 
 const MAX_QUERY_LENGTH = 4000
 const MAX_HISTORY_MESSAGES = 40
 const MAX_HISTORY_CONTENT_LENGTH = 20000
+const STREAM_FLUSH_INTERVAL_MS = 65
 
 const ChatMessage = memo(function ChatMessage({ message, isStreaming, onJumpToPage }) {
     const sanitizedHtml = useMemo(
         () =>
             message.role === "assistant" && message.content
-                ? DOMPurify.sanitize(marked.parse(message.content))
+                ? renderSafeMarkdown(message.content)
                 : "",
         [message.role, message.content]
     )
@@ -73,7 +73,7 @@ const ChatMessage = memo(function ChatMessage({ message, isStreaming, onJumpToPa
     )
 })
 
-export default function ChatbotPane({ activeDoc, docVersion = 0, onJumpToPage, isCollapsed = false, onToggleCollapse }) {
+export default function ChatbotPane({ activeDoc, docVersion = 0, onJumpToPage, isCollapsed = false, isCompact = false, isVisible = true, onToggleCollapse }) {
     const [messages, setMessages] = useState([])
     const [draft, setDraft] = useState("")
     const [isLoading, setIsLoading] = useState(false)
@@ -94,10 +94,10 @@ export default function ChatbotPane({ activeDoc, docVersion = 0, onJumpToPage, i
     }, [activeDoc, docVersion])
 
     useEffect(() => {
-        if (!isCollapsed && shouldAutoScrollRef.current) {
+        if (!isCollapsed && isVisible && shouldAutoScrollRef.current) {
             messagesEndRef.current?.scrollIntoView({ behavior: "auto" })
         }
-    }, [messages, isLoading, isCollapsed])
+    }, [messages, isLoading, isCollapsed, isVisible])
 
     const handleMessagesScroll = () => {
         const el = messagesContainerRef.current
@@ -128,11 +128,11 @@ export default function ChatbotPane({ activeDoc, docVersion = 0, onJumpToPage, i
                 content: content.slice(0, MAX_HISTORY_CONTENT_LENGTH),
             }))
         const userMessage = {
-            id: crypto.randomUUID(),
+            id: createMessageId(),
             role: "user",
             content: query,
         }
-        const assistantMessageId = crypto.randomUUID()
+        const assistantMessageId = createMessageId()
         const assistantPlaceholder = {
             id: assistantMessageId,
             role: "assistant",
@@ -151,12 +151,12 @@ export default function ChatbotPane({ activeDoc, docVersion = 0, onJumpToPage, i
         setIsLoading(true)
         let receivedTokens = false
         let pendingTokens = ""
-        let flushRafId = null
+        let flushTimerId = null
 
         const flushTokens = () => {
-            if (flushRafId !== null) {
-                cancelAnimationFrame(flushRafId)
-                flushRafId = null
+            if (flushTimerId !== null) {
+                clearTimeout(flushTimerId)
+                flushTimerId = null
             }
             if (!pendingTokens) return
             const batch = pendingTokens
@@ -196,11 +196,11 @@ export default function ChatbotPane({ activeDoc, docVersion = 0, onJumpToPage, i
                     if (!token) return
                     receivedTokens = true
                     pendingTokens += token
-                    if (flushRafId === null) {
-                        flushRafId = requestAnimationFrame(() => {
-                            flushRafId = null
+                    if (flushTimerId === null) {
+                        flushTimerId = setTimeout(() => {
+                            flushTimerId = null
                             flushTokens()
-                        })
+                        }, STREAM_FLUSH_INTERVAL_MS)
                     }
                 },
             })
@@ -220,9 +220,9 @@ export default function ChatbotPane({ activeDoc, docVersion = 0, onJumpToPage, i
             }
             setError(requestError.message || "Something went wrong. Please try again.")
         } finally {
-            if (flushRafId !== null) {
-                cancelAnimationFrame(flushRafId)
-                flushRafId = null
+            if (flushTimerId !== null) {
+                clearTimeout(flushTimerId)
+                flushTimerId = null
             }
             if (requestControllerRef.current === controller) {
                 requestControllerRef.current = null
@@ -266,36 +266,39 @@ export default function ChatbotPane({ activeDoc, docVersion = 0, onJumpToPage, i
 
             <div
                 aria-hidden={isCollapsed}
-                className={`flex h-full min-h-0 w-full min-w-[260px] flex-col transition-[opacity,visibility] duration-200 ease-out motion-reduce:transition-none ${
+                inert={isCollapsed}
+                className={`flex h-full min-h-0 w-full ${isCompact ? "min-w-0" : "min-w-[260px]"} flex-col transition-[opacity,visibility] duration-200 ease-out motion-reduce:transition-none ${
                     isCollapsed
                         ? "opacity-0 invisible pointer-events-none select-none"
                         : "opacity-100 visible pointer-events-auto delay-75"
                 }`}
             >
-                <div className="flex h-15 shrink-0 items-center justify-between gap-2 border-b border-zinc-800 px-5">
-                    <h2 className="shrink-0 text-sm font-medium text-gray-200">Chat</h2>
-                    <div className="flex min-w-0 items-center justify-end gap-2">
-                        {activeDoc && (
-                            <span className="truncate text-xs text-gray-500" title={activeDoc}>
-                                {activeDoc}
-                            </span>
-                        )}
-                        <button
-                            type="button"
-                            onClick={onToggleCollapse}
-                            aria-label="Collapse chat panel"
-                            title="Collapse chat panel"
-                            className="h-8 w-8 shrink-0 flex items-center justify-center rounded-2xl bg-[#1F1F1F] hover:bg-[#484848] active:scale-95 transition-all cursor-pointer"
-                        >
-                            <PanelRight className="h-4 w-4 text-amber-50" aria-hidden="true" />
-                        </button>
+                {!isCompact && (
+                    <div className="flex h-15 shrink-0 items-center justify-between gap-2 border-b border-zinc-800 px-5">
+                        <h2 className="shrink-0 text-sm font-medium text-gray-200">Chat</h2>
+                        <div className="flex min-w-0 items-center justify-end gap-2">
+                            {activeDoc && (
+                                <span className="truncate text-xs text-gray-500" title={activeDoc}>
+                                    {activeDoc}
+                                </span>
+                            )}
+                            <button
+                                type="button"
+                                onClick={onToggleCollapse}
+                                aria-label="Collapse chat panel"
+                                title="Collapse chat panel"
+                                className="h-8 w-8 shrink-0 flex items-center justify-center rounded-2xl bg-[#1F1F1F] hover:bg-[#484848] active:scale-95 transition-all cursor-pointer"
+                            >
+                                <PanelRight className="h-4 w-4 text-amber-50" aria-hidden="true" />
+                            </button>
+                        </div>
                     </div>
-                </div>
+                )}
 
                 <div
                     ref={messagesContainerRef}
                     onScroll={handleMessagesScroll}
-                    className="flex min-h-0 flex-1 flex-col overflow-y-auto px-4 py-5"
+                    className="flex min-h-0 flex-1 flex-col overflow-y-auto px-3 py-4 sm:px-4 sm:py-5"
                 >
                     {!activeDoc ? (
                         <div className="m-auto max-w-56 text-center text-sm text-gray-500">
@@ -321,13 +324,13 @@ export default function ChatbotPane({ activeDoc, docVersion = 0, onJumpToPage, i
                 </div>
 
                 {error && (
-                    <div className="mx-4 mb-3 flex items-start gap-2 rounded-md border border-red-900/70 bg-red-950/30 px-3 py-2 text-xs text-red-300" role="alert">
+                    <div className="mx-3 sm:mx-4 mb-3 flex items-start gap-2 rounded-md border border-red-900/70 bg-red-950/30 px-3 py-2 text-xs text-red-300" role="alert">
                         <AlertCircle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
                         <span>{error}</span>
                     </div>
                 )}
 
-                <form onSubmit={handleSubmit} className="shrink-0 border-t border-zinc-800 p-3">
+                <form onSubmit={handleSubmit} className="shrink-0 border-t border-zinc-800 p-2.5 sm:p-3">
                     <div className="flex items-end gap-2 rounded-xl border border-zinc-700 bg-[#171717] p-2 focus-within:border-zinc-500">
                         <textarea
                             value={draft}
@@ -350,7 +353,7 @@ export default function ChatbotPane({ activeDoc, docVersion = 0, onJumpToPage, i
                             <Send className="size-4" aria-hidden="true" />
                         </Button>
                     </div>
-                    <p className="mt-2 px-1 text-[11px] text-gray-500">
+                    <p className="hidden sm:block mt-2 px-1 text-[11px] text-gray-500">
                         Enter to send · Shift+Enter for a new line
                     </p>
                 </form>

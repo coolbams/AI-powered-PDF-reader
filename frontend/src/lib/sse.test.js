@@ -1,6 +1,6 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { readSseStream } from "./sse.js"
+import { createMessageId, readSseStream } from "./sse.js"
 
 function makeReader(chunks) {
     const encoder = new TextEncoder()
@@ -77,4 +77,15 @@ test("readSseStream throws when stream closes with zero tokens", async () => {
         () => readSseStream(reader, {}),
         { message: "The assistant returned an empty response. Please try again." }
     )
+})
+
+test("createMessageId uses randomUUID when available and falls back safely without it", () => {
+    assert.equal(createMessageId({ randomUUID: () => "uuid-123" }), "uuid-123")
+
+    const fallbackA = createMessageId({})
+    const fallbackB = createMessageId(undefined)
+    assert.equal(typeof fallbackA, "string")
+    assert.ok(fallbackA.length > 0)
+    assert.equal(typeof fallbackB, "string")
+    assert.ok(fallbackB.length > 0)
 })

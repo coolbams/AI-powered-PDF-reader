@@ -1,5 +1,6 @@
 import { useEffect, useState, useRef } from "react"
 import { PanelLeft, Plus, FileText, Trash2, AlertCircle, Files } from "lucide-react"
+import { AlertDialog } from "@base-ui/react/alert-dialog"
 import { Button } from "@base-ui/react/button"
 import { authFetch, readErrorDetail } from "../lib/supabase"
 
@@ -18,7 +19,7 @@ function formatCooldown(seconds) {
 // 2. see all files already uploaded
 // 3. click a file to select it as the active document or delete it
 
-export default function UploadSidebar({ activeDoc, onSelectDoc, onDocUploaded, isCollapsed = false, onToggleCollapse }) {
+export default function UploadSidebar({ activeDoc, onSelectDoc, onDocUploaded, isCollapsed = false, isCompact = false, onToggleCollapse }) {
     const [files, setFiles] = useState([])
     const [isLoading, setIsLoading] = useState(true)
     const fileInputRef = useRef(null)
@@ -26,6 +27,7 @@ export default function UploadSidebar({ activeDoc, onSelectDoc, onDocUploaded, i
     const [isUploading, setIsUploading] = useState(false)
     const [cooldownSeconds, setCooldownSeconds] = useState(0)
     const [deletingFile, setDeletingFile] = useState(null)
+    const [confirmDeleteFile, setConfirmDeleteFile] = useState(null)
     const [error, setError] = useState("")
     const hasCooldown = cooldownSeconds > 0
 
@@ -120,9 +122,8 @@ export default function UploadSidebar({ activeDoc, onSelectDoc, onDocUploaded, i
         }
     }
 
-    const handleDeleteFile = async (event, file) => {
-        event.stopPropagation()
-        if (deletingFile) return
+    const handleDeleteFile = async (file) => {
+        if (!file || deletingFile) return
 
         try {
             setDeletingFile(file)
@@ -146,6 +147,7 @@ export default function UploadSidebar({ activeDoc, onSelectDoc, onDocUploaded, i
             setError("Delete failed. Could not connect to the server.")
         } finally {
             setDeletingFile(null)
+            setConfirmDeleteFile(null)
         }
     }
 
@@ -175,27 +177,35 @@ export default function UploadSidebar({ activeDoc, onSelectDoc, onDocUploaded, i
 
             <div
                 aria-hidden={isCollapsed}
-                className={`flex flex-col w-full min-w-50 h-full min-h-0 transition-[opacity,visibility] duration-200 ease-out motion-reduce:transition-none ${
+                inert={isCollapsed}
+                className={`flex flex-col w-full ${isCompact ? "min-w-0" : "min-w-50"} h-full min-h-0 transition-[opacity,visibility] duration-200 ease-out motion-reduce:transition-none ${
                     isCollapsed
                         ? "opacity-0 invisible pointer-events-none select-none"
                         : "opacity-100 visible pointer-events-auto delay-75"
                 }`}
             >
                 {/* Top row: section title + left-panel collapse button */}
-                <div className="w-full h-15 px-5 flex items-center justify-between" id="Title">
-                    <h2 className="text-gray-200"> Sources </h2>
-                    <Button
-                        onClick={onToggleCollapse}
-                        aria-label="Collapse sources panel"
-                        title="Collapse sources panel"
-                        className="h-8 w-8 flex items-center bg-[#1F1F1F] justify-center rounded-2xl hover:bg-[#484848] active:scale-95 transition-all cursor-pointer"
-                    >
-                        <PanelLeft className="h-4 w-4 text-amber-50" aria-hidden="true" />
-                    </Button>
-                </div>
+                {!isCompact && (
+                    <div className="w-full h-15 px-5 flex items-center justify-between" id="Title">
+                        <h2 className="text-gray-200"> Sources </h2>
+                        <Button
+                            onClick={onToggleCollapse}
+                            aria-label="Collapse sources panel"
+                            title="Collapse sources panel"
+                            className="h-8 w-8 flex items-center bg-[#1F1F1F] justify-center rounded-2xl hover:bg-[#484848] active:scale-95 transition-all cursor-pointer"
+                        >
+                            <PanelLeft className="h-4 w-4 text-amber-50" aria-hidden="true" />
+                        </Button>
+                    </div>
+                )}
 
                 {/* Upload button area */}
-                <div className="w-full h-10 my-5 px-5 flex items-center justify-center" id="Upload Button">
+                <div
+                    className={`w-full h-10 flex items-center justify-center ${
+                        isCompact ? "mt-4 mb-4 px-4 sm:px-5" : "my-5 px-5"
+                    }`}
+                    id="Upload Button"
+                >
                     <Button
                         onClick={() => fileInputRef.current?.click()}
                         disabled={isUploading || cooldownSeconds > 0}
@@ -220,14 +230,14 @@ export default function UploadSidebar({ activeDoc, onSelectDoc, onDocUploaded, i
                 </div>
 
                 {error && (
-                    <div className="mx-5 mb-3 flex items-start gap-2 rounded-md border border-red-900/70 bg-red-950/30 px-3 py-2 text-xs text-red-300" role="alert">
+                    <div className={`${isCompact ? "mx-4 sm:mx-5" : "mx-5"} mb-3 flex items-start gap-2 rounded-md border border-red-900/70 bg-red-950/30 px-3 py-2 text-xs text-red-300`} role="alert">
                         <AlertCircle className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
                         <span className="wrap-break-word">{error}</span>
                     </div>
                 )}
 
                 {/* File list section */}
-                <div className="mt-4 px-5 flex-1 overflow-y-auto">
+                <div className={`${isCompact ? "mt-2 px-4 sm:px-5 pb-4" : "mt-4 px-5 pb-3"} flex-1 overflow-y-auto`}>
                     <h2 className="text-gray-400 font-medium text-sm"> Files </h2>
 
                     {isLoading ? (
@@ -236,32 +246,36 @@ export default function UploadSidebar({ activeDoc, onSelectDoc, onDocUploaded, i
                         <p className="text-xs text-gray-500 my-2">No documents found.</p>
                     ) : (
                         <ul className="my-2 px-0.5 max-w-full flex flex-col gap-1.5">
-                            {files.map((file, idx) => {
+                            {files.map((file) => {
                                 const isSelected = activeDoc === file
                                 const isDeleting = deletingFile === file
 
                                 return (
                                     <li
-                                        key={idx}
-                                        onClick={() => onSelectDoc && onSelectDoc(file)}
-                                        className={`group text-[14px] flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg transition-colors cursor-pointer ${
+                                        key={file}
+                                        className={`group text-[14px] flex items-center justify-between gap-2 px-2 py-1 rounded-lg transition-colors ${
                                             isSelected
                                                 ? "text-blue-400 bg-blue-950/40 font-medium"
                                                 : "text-gray-300 hover:text-white hover:bg-[#2A2A2A]"
                                         }`}
-                                        title={file}
                                     >
-                                        <div className="flex min-w-0 items-center gap-2">
-                                            <FileText className="h-4 w-4 shrink-0 text-blue-400" />
-                                            <span className="truncate">{file}</span>
-                                        </div>
                                         <button
                                             type="button"
-                                            onClick={(e) => handleDeleteFile(e, file)}
+                                            onClick={() => onSelectDoc?.(file)}
+                                            aria-current={isSelected ? "true" : undefined}
+                                            title={file}
+                                            className="flex flex-1 min-w-0 items-center gap-2 py-0.5 text-left outline-none focus-visible:text-white cursor-pointer"
+                                        >
+                                            <FileText className="h-4 w-4 shrink-0 text-blue-400" aria-hidden="true" />
+                                            <span className="truncate">{file}</span>
+                                        </button>
+                                        <button
+                                            type="button"
+                                            onClick={() => setConfirmDeleteFile(file)}
                                             disabled={Boolean(deletingFile)}
                                             aria-label={`Delete ${file}`}
                                             title={`Delete ${file}`}
-                                            className="shrink-0 rounded p-1 text-gray-500 opacity-0 group-hover:opacity-100 focus:opacity-100 hover:bg-zinc-700 hover:text-red-400 disabled:opacity-30 transition-all cursor-pointer"
+                                            className="shrink-0 rounded p-1 text-gray-500 opacity-70 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 focus:opacity-100 hover:bg-zinc-700 hover:text-red-400 disabled:opacity-30 transition-all cursor-pointer"
                                         >
                                             <Trash2 className={`h-3.5 w-3.5 ${isDeleting ? "animate-pulse text-red-400" : ""}`} aria-hidden="true" />
                                         </button>
@@ -273,6 +287,43 @@ export default function UploadSidebar({ activeDoc, onSelectDoc, onDocUploaded, i
                 </div>
             </div>
 
+            <AlertDialog.Root
+                open={Boolean(confirmDeleteFile)}
+                onOpenChange={(open) => {
+                    if (!open && !deletingFile) {
+                        setConfirmDeleteFile(null)
+                    }
+                }}
+            >
+                <AlertDialog.Portal>
+                    <AlertDialog.Backdrop className="fixed inset-0 z-60 bg-black/75 backdrop-blur-xs transition-opacity duration-150 data-starting-style:opacity-0 data-ending-style:opacity-0" />
+                    <AlertDialog.Popup className="fixed left-1/2 top-1/2 z-70 w-[calc(100%-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 rounded-2xl border border-zinc-800 bg-[#1B1B1B] p-6 text-gray-200 shadow-2xl outline-none transition-all duration-150 data-starting-style:opacity-0 data-starting-style:scale-95 data-ending-style:opacity-0 data-ending-style:scale-95">
+                        <AlertDialog.Title className="text-base font-medium text-amber-50">
+                            Delete document?
+                        </AlertDialog.Title>
+                        <AlertDialog.Description className="mt-2 text-xs leading-relaxed text-zinc-300 wrap-break-word">
+                            Permanently delete <span className="font-medium text-white">{confirmDeleteFile}</span>, its extracted Markdown, and its search index? This cannot be undone.
+                        </AlertDialog.Description>
+
+                        <div className="mt-5 flex flex-col-reverse sm:flex-row sm:items-center justify-end gap-2">
+                            <AlertDialog.Close
+                                disabled={Boolean(deletingFile)}
+                                className="h-9 px-3.5 rounded-lg border border-zinc-700 bg-[#242424] text-xs font-medium text-gray-200 hover:bg-[#2F2F2F] disabled:opacity-50 transition-colors cursor-pointer"
+                            >
+                                Cancel
+                            </AlertDialog.Close>
+                            <button
+                                type="button"
+                                onClick={() => handleDeleteFile(confirmDeleteFile)}
+                                disabled={Boolean(deletingFile)}
+                                className="h-9 px-3.5 rounded-lg bg-red-600 text-xs font-medium text-white hover:bg-red-500 disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                            >
+                                {deletingFile ? "Deleting..." : "Delete"}
+                            </button>
+                        </div>
+                    </AlertDialog.Popup>
+                </AlertDialog.Portal>
+            </AlertDialog.Root>
         </div>
     )
 }

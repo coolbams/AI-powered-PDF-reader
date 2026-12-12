@@ -17,9 +17,9 @@ export default function ViewerToolbar({
     onZoomOut,
 }) {
     return (
-        <div className="w-full h-11 px-4 border-b border-zinc-800/80 bg-[#161616] flex items-center justify-between text-xs text-gray-300 select-none shrink-0" id="Sub-Bar">
+        <div className="w-full h-11 px-2.5 sm:px-4 border-b border-zinc-800/80 bg-[#161616] flex items-center justify-between gap-2 text-xs text-gray-300 select-none shrink-0" id="Sub-Bar">
             {/* Left: Page Navigation */}
-            <div className="flex-1 flex items-center gap-1.5 min-w-0">
+            <div className="sm:flex-1 flex items-center gap-1 sm:gap-1.5 min-w-0">
                 {activeDoc && (
                     <>
                         <Button
@@ -31,14 +31,17 @@ export default function ViewerToolbar({
                             <ChevronLeft className="h-4 w-4" />
                         </Button>
 
-                        <span className="px-2 font-mono text-gray-300">
-                            Page <span className="text-white font-semibold">{pageNumber}</span> of{" "}
+                        <span className="px-1 sm:px-2 font-mono text-gray-300 whitespace-nowrap">
+                            <span className="hidden sm:inline">Page </span>
+                            <span className="text-white font-semibold">{pageNumber}</span>
+                            <span className="hidden sm:inline"> of </span>
+                            <span className="sm:hidden">/</span>
                             <span className="text-white font-semibold">{numPages || "..."}</span>
                         </span>
 
                         <Button
                             onClick={onNextPage}
-                            disabled={numPages > 0 && pageNumber >= numPages}
+                            disabled={numPages <= 0 || pageNumber >= numPages}
                             className="h-7 w-7 flex items-center justify-center rounded-lg bg-[#222222] hover:bg-[#333333] disabled:opacity-30 disabled:cursor-not-allowed transition-colors cursor-pointer"
                             title="Next page (Right arrow)"
                         >
@@ -49,9 +52,9 @@ export default function ViewerToolbar({
             </div>
 
             {/* Center: Zoom Controls */}
-            <div className="flex items-center justify-center">
+            <div className="flex items-center justify-center shrink-0">
                 {activeDoc && viewMode === "pdf" && (
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex items-center gap-1 sm:gap-1.5">
                         <Button
                             onClick={onZoomOut}
                             disabled={scale <= 0.6}
@@ -61,7 +64,7 @@ export default function ViewerToolbar({
                             <ZoomOut className="h-3.5 w-3.5" />
                         </Button>
 
-                        <span className="w-12 text-center font-mono text-[11px] text-gray-400">
+                        <span className="w-10 sm:w-12 text-center font-mono text-[11px] text-gray-400">
                             {Math.round(scale * 100)}%
                         </span>
 
@@ -78,7 +81,7 @@ export default function ViewerToolbar({
             </div>
 
             {/* Right: More Options Dropdown (View Mode & Scroll Mode) */}
-            <div className="flex-1 flex items-center justify-end">
+            <div className="sm:flex-1 flex items-center justify-end shrink-0">
                 <Menu.Root>
                     <Menu.Trigger
                         aria-label="More viewer options"
