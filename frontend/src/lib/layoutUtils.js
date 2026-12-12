@@ -120,3 +120,13 @@ export function computeViewerPageWidth(contentWidth, horizontalPadding = 32) {
     const padding = Number.isFinite(horizontalPadding) ? horizontalPadding : 0;
     return Math.max(0, Math.floor(contentWidth - padding));
 }
+
+/**
+ * Class string for compact tab panels so inactive tabs stay mounted (preserving
+ * scroll positions) while opacity-0 + z-0 prevents any child from bleeding through.
+ */
+export function getCompactPanelClass(isActive) {
+    return isActive
+        ? "relative z-10 w-full h-full min-h-0 min-w-0"
+        : "opacity-0 invisible pointer-events-none absolute inset-0 z-0 w-full h-full min-h-0 min-w-0";
+}
